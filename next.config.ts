@@ -14,6 +14,8 @@ const tunnelHosts = process.env.NODE_ENV === "production" ? [] : ["*.trycloudfla
 
 const nextConfig: NextConfig = {
   allowedDevOrigins: [...lanIps, ...tunnelHosts],
+  // Node-only packages (WhatsApp sockets, local voice model, map data for the lead finder). Loaded with plain require, not bundled.
+  serverExternalPackages: ["@duckdb/node-api", "baileys", "kokoro-js", "onnxruntime-node"],
   experimental: { serverActions: { allowedOrigins: tunnelHosts } },
   // Uploaded files live on disk at runtime; never trace them into the build output.
   outputFileTracingExcludes: {

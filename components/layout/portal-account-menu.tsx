@@ -1,7 +1,7 @@
 "use client"
 
 import Link from "next/link"
-import { KeyRoundIcon, LogOutIcon } from "lucide-react"
+import { BotIcon, KeyRoundIcon, LogOutIcon } from "lucide-react"
 
 import { ThemeMenuGroup } from "@/components/layout/theme-menu"
 import { Avatar, AvatarFallback } from "@/components/ui/avatar"
@@ -40,6 +40,9 @@ function PortalAccountMenu({ name, email }: { name: string; email: string }) {
         <DropdownMenuSeparator />
         <ThemeMenuGroup />
         <DropdownMenuSeparator />
+        <DropdownMenuItem render={<Link href="/portal/ai" />}>
+          <BotIcon /> AI access
+        </DropdownMenuItem>
         <DropdownMenuItem render={<Link href="/change-password" />}>
           <KeyRoundIcon /> Change password
         </DropdownMenuItem>

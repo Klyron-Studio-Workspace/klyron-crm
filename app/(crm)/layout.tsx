@@ -8,14 +8,14 @@ import { Topbar } from "@/components/layout/topbar"
 import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar"
 import { can, requireTeamUser } from "@/lib/auth/dal"
 import { getUnreadTotal } from "@/lib/chat/queries"
-import { navSections } from "@/lib/navigation"
+import { navSections, productivityNavSections } from "@/lib/navigation"
 import { getNotificationsFor } from "@/lib/notifications"
 
 export default async function CrmLayout({ children }: LayoutProps<"/">) {
   // Team only; clients are redirected to /portal. Pages and actions re-check permissions.
   const user = await requireTeamUser()
 
-  const gated = navSections.flatMap((s) => s.items).filter((item) => item.module)
+  const gated = [...navSections, ...productivityNavSections].flatMap((s) => s.items).filter((item) => item.module)
   const allowed = await Promise.all(gated.map((item) => can(user, item.module!, "READ")))
   const hiddenHrefs = gated.filter((_, i) => !allowed[i]).map((item) => item.href)
 

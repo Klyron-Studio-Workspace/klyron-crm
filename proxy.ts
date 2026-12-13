@@ -23,5 +23,7 @@ export function proxy(request: NextRequest) {
 export const config = {
   // API routes authenticate themselves (401, not a redirect). Excluding them also keeps
   // large uploads out of the proxy, which would buffer and cap request bodies at 10 MB.
-  matcher: ["/((?!api/|_next/static|_next/image|icon.png|favicon.ico|robots.txt).*)"],
+  // /.well-known/ must answer 404, not the login page: Claude looks there for sign-in details
+  // before connecting to /api/mcp, and a redirect to HTML breaks the connection.
+  matcher: ["/((?!api/|\\.well-known/|_next/static|_next/image|icon.png|favicon.ico|robots.txt).*)"],
 }

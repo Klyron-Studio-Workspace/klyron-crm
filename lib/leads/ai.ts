@@ -4,6 +4,7 @@ import Groq from "groq-sdk"
 
 import { db } from "@/lib/db"
 import { parseLeadInsights, type LeadInsights } from "@/lib/leads/ai-result"
+import { whatsappContextFor } from "@/lib/whatsapp/ai"
 
 const MAX_CONTEXT_CHARS = 24_000
 
@@ -39,6 +40,8 @@ export async function generateLeadInsights(leadId: string): Promise<LeadInsights
     createdAt: lead.createdAt,
     notes: lead.notes.map((note) => ({ type: note.type, body: note.body, at: note.occurredAt })),
     followUps: lead.reminders.map((reminder) => ({ note: reminder.note, dueAt: reminder.dueAt, done: Boolean(reminder.completedAt) })),
+    // Last, so it's the first thing cut if the context is too long. Null unless AI may read WhatsApp.
+    whatsappChat: await whatsappContextFor(lead.phone),
   }).slice(0, MAX_CONTEXT_CHARS)
 
   const completion = await groq().chat.completions.create({

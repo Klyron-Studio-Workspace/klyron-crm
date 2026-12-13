@@ -38,3 +38,7 @@ export function startOfMonthInZone(now = new Date()) {
   const { y, m } = zonedDate(now)
   return fromZoned(y, m, 1)
 }
+
+export function startOfYearInZone(now = new Date()) {
+  return fromZoned(zonedDate(now).y, 1, 1)
+}

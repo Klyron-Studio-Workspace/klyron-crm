@@ -37,6 +37,20 @@ export function isMailConfigured() {
   return Boolean(process.env.SMTP_HOST)
 }
 
+/** The bare address CRM mail is sent from, e.g. crm@klyronstudio.com. */
+export function mailFromAddress() {
+  const from = process.env.MAIL_FROM || process.env.SMTP_USER || ""
+  return /<([^>]+)>/.exec(from)?.[1] ?? (from || null)
+}
+
+/** A personal plain-text email without the CRM's branding. Throws when it can't be sent. */
+export async function sendPlainMail(mail: { fromName: string; from: string; to: string; subject: string; text: string }) {
+  const transport = transporter()
+  if (!transport) throw new Error("SMTP is not configured.")
+  // Replies go to the chosen address even if Gmail swaps From for the account's own.
+  await transport.sendMail({ from: { name: mail.fromName, address: mail.from }, replyTo: mail.from, to: mail.to, subject: mail.subject, text: mail.text })
+}
+
 export function escapeHtml(value: string) {
   return value.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!)
 }

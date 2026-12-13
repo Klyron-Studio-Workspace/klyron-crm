@@ -235,18 +235,19 @@ function addMoney(totals: MoneyTotals, currency: string, value: number) {
   totals[currency] = (totals[currency] ?? 0) + value
 }
 
-export async function getPipelineSummary(user: CurrentUser) {
+/** Open pipeline is always current; won, win rate and new leads count from `since` (null = all time). */
+export async function getPipelineSummary(user: CurrentUser, since: Date | null = startOfMonthInZone()) {
   const scope = await leadScope(user)
-  const startOfMonth = startOfMonthInZone()
+  const after = since ? { gte: since } : undefined
 
   const [open, wonThisMonth, lostThisMonth, newThisMonth] = await Promise.all([
     db.lead.findMany({ where: { AND: [scope, { stage: { kind: "OPEN" } }] }, select: { value: true, currency: true } }),
     db.lead.findMany({
-      where: { AND: [scope, { stage: { kind: "WON" }, closedAt: { gte: startOfMonth } }] },
+      where: { AND: [scope, { stage: { kind: "WON" }, closedAt: after }] },
       select: { value: true, currency: true },
     }),
-    db.lead.count({ where: { AND: [scope, { stage: { kind: "LOST" }, closedAt: { gte: startOfMonth } }] } }),
-    db.lead.count({ where: { AND: [scope, { createdAt: { gte: startOfMonth } }] } }),
+    db.lead.count({ where: { AND: [scope, { stage: { kind: "LOST" }, closedAt: after }] } }),
+    db.lead.count({ where: { AND: [scope, { createdAt: after }] } }),
   ])
 
   const openValue: MoneyTotals = {}

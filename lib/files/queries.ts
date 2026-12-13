@@ -25,11 +25,12 @@ export type FileRowDTO = ReturnType<typeof toFileDTO> & {
 
 /**
  * Client files the user may see: Files-area uploads and attachments posted in
- * client chats. Team-only and direct-message attachments stay in chat.
+ * client chats. Team-only and direct-message attachments, and voice notes, stay in chat.
  */
 export async function listFiles(user: CurrentUser, filters: FileFilters = {}): Promise<FileRowDTO[]> {
   const where: Prisma.StoredFileWhereInput[] = [
     { clientId: { not: null } },
+    { voiceNote: false },
     // Pending chat uploads (not yet sent) are hidden everywhere.
     { OR: [{ channelId: null }, { messageId: { not: null } }] },
   ]

@@ -104,7 +104,8 @@ function LeadCard({
       <Link
         href={`/leads/${lead.id}`}
         draggable={false}
-        className="block rounded-sm pr-6 font-medium outline-none after:absolute after:inset-0 after:rounded-lg focus-visible:after:ring-2 focus-visible:after:ring-ring"
+        title={lead.company ?? lead.name}
+        className="block truncate rounded-sm pr-6 font-medium outline-none after:absolute after:inset-0 after:rounded-lg focus-visible:after:ring-2 focus-visible:after:ring-ring"
       >
         {lead.company ?? lead.name}
       </Link>
@@ -224,8 +225,8 @@ function KanbanBoard({ columns, canWrite }: { columns: BoardColumnDTO[]; canWrit
 
   return (
     <>
-      <div className="-mx-4 overflow-x-auto px-4 pb-4 sm:-mx-6 sm:px-6 lg:-mx-8 lg:px-8">
-        <div className="grid auto-cols-[minmax(260px,1fr)] grid-flow-col gap-3">
+      <div className="-mx-4 snap-x snap-mandatory scroll-px-4 overflow-x-auto overscroll-x-contain px-4 pb-4 sm:-mx-6 sm:snap-none sm:px-6 lg:-mx-8 lg:px-8">
+        <div className="grid auto-cols-[minmax(min(280px,85vw),1fr)] grid-flow-col items-start gap-3">
           {optimistic.map((column) => {
             const isTarget = dropTarget?.stageId === column.id
             return (
@@ -244,12 +245,12 @@ function KanbanBoard({ columns, canWrite }: { columns: BoardColumnDTO[]; canWrit
                   setDraggingId(null)
                 }}
                 className={cn(
-                  "flex min-h-40 flex-col gap-2 rounded-xl border border-border bg-surface p-2 transition-colors duration-150 ease-out",
+                  "flex min-h-40 min-w-0 snap-start flex-col gap-2 rounded-xl border border-border bg-surface p-2 transition-colors duration-150 ease-out",
                   isTarget && "border-primary/40 bg-primary-tint"
                 )}
               >
                 <header className="flex items-center justify-between gap-2 px-1.5 pt-1 pb-1">
-                  <div className="flex items-center gap-2">
+                  <div className="flex min-w-0 items-center gap-2">
                     <StageBadge name={column.name} tone={column.tone} muted={column.kind === "LOST"} />
                     <span className="text-xs text-muted-foreground tabular-nums">{column.leads.length}</span>
                   </div>

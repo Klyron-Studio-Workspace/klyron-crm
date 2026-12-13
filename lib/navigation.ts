@@ -10,6 +10,9 @@ import {
   LayoutDashboardIcon,
   PaletteIcon,
   PanelsTopLeftIcon,
+  RadarIcon,
+  SparklesIcon,
+  ShieldCheckIcon,
   SettingsIcon,
   UsersIcon,
   type LucideIcon,
@@ -35,6 +38,8 @@ export const navSections: NavSection[] = [
     label: "Workspace",
     items: [
       { title: "Dashboard", href: "/", icon: LayoutDashboardIcon },
+      { title: "AI", href: "/ai", icon: SparklesIcon },
+      { title: "Approvals", href: "/approvals", icon: ShieldCheckIcon },
       { title: "Leads", href: "/leads", icon: KanbanSquareIcon, module: "leads" },
       { title: "Clients", href: "/clients", icon: BuildingIcon, module: "clients" },
       { title: "Projects", href: "/projects", icon: FolderKanbanIcon, module: "projects" },
@@ -56,13 +61,27 @@ export const navSections: NavSection[] = [
   },
 ]
 
+/** Sidebar for the Productivity mode; everything under /productivity uses it. */
+export const productivityNavSections: NavSection[] = [
+  {
+    label: "Productivity",
+    items: [
+      { title: "Overview", href: "/productivity", icon: LayoutDashboardIcon },
+      { title: "Lead finder", href: "/productivity/lead-finder", icon: RadarIcon, module: "leads" },
+    ],
+  },
+]
+
+export const isProductivityPath = (pathname: string) =>
+  pathname === "/productivity" || pathname.startsWith("/productivity/")
+
 export function isNavItemActive(pathname: string, href: string) {
-  if (href === "/") return pathname === "/"
+  if (href === "/" || href === "/productivity") return pathname === href
   return pathname === href || pathname.startsWith(`${href}/`)
 }
 
 export function findNavItem(pathname: string) {
-  return navSections
+  return [...navSections, ...productivityNavSections]
     .flatMap((section) => section.items)
     .find((item) => isNavItemActive(pathname, item.href))
 }

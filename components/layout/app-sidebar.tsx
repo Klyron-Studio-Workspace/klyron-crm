@@ -4,7 +4,8 @@ import * as React from "react"
 import Link from "next/link"
 import { usePathname, useRouter } from "next/navigation"
 
-import { KlyronMark, KlyronWordmark } from "@/components/brand/klyron-mark"
+import { KlyronMark } from "@/components/brand/klyron-mark"
+import { ModeSwitch } from "@/components/layout/mode-switch"
 import { useRealtime } from "@/components/realtime/realtime-provider"
 import {
   Sidebar,
@@ -20,7 +21,7 @@ import {
   SidebarMenuItem,
   SidebarRail,
 } from "@/components/ui/sidebar"
-import { isNavItemActive, navSections } from "@/lib/navigation"
+import { isNavItemActive, isProductivityPath, navSections, productivityNavSections } from "@/lib/navigation"
 
 type AppSidebarProps = {
   /** Nav items the user can't access, computed on the server from permissions. */
@@ -52,20 +53,21 @@ function useUnreadChat(serverCount: number, currentUserId: string, pathname: str
 function AppSidebar({ hiddenHrefs = [], unreadChat = 0, currentUserId }: AppSidebarProps) {
   const pathname = usePathname()
   const unread = useUnreadChat(unreadChat, currentUserId, pathname)
-  const sections = navSections
+  const productivity = isProductivityPath(pathname)
+  const sections = (productivity ? productivityNavSections : navSections)
     .map((section) => ({ ...section, items: section.items.filter((item) => !hiddenHrefs.includes(item.href)) }))
     .filter((section) => section.items.length > 0)
 
   return (
     <Sidebar collapsible="icon">
-      <SidebarHeader className="h-14 justify-center border-b border-sidebar-border px-3">
+      <SidebarHeader className="h-14 flex-row items-center gap-2 border-b border-sidebar-border px-3 group-data-[collapsible=icon]:justify-center">
         <Link
-          href="/"
+          href={productivity ? "/productivity" : "/"}
           className="flex items-center gap-2.5 rounded-md outline-none focus-visible:ring-2 focus-visible:ring-sidebar-ring group-data-[collapsible=icon]:justify-center"
         >
           <KlyronMark className="size-7" title="Klyron Studio, dashboard" />
-          <KlyronWordmark className="group-data-[collapsible=icon]:hidden" />
         </Link>
+        <ModeSwitch />
       </SidebarHeader>
 
       <SidebarContent className="py-2">

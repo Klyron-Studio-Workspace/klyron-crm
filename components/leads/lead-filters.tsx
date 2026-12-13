@@ -84,7 +84,7 @@ function LeadFilters({ members, view, showOwnerFilter }: LeadFiltersProps) {
 
   return (
     <div className="flex flex-wrap items-center gap-2">
-      <div role="search" className="relative">
+      <div role="search" className="relative w-full sm:w-auto">
         <SearchIcon aria-hidden className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
         <Input
           type="search"
@@ -92,7 +92,7 @@ function LeadFilters({ members, view, showOwnerFilter }: LeadFiltersProps) {
           placeholder="Search name, company, email"
           value={query}
           onChange={(e) => setQuery(e.target.value)}
-          className="h-8 w-64 pl-8"
+          className="h-8 w-full pl-8 sm:w-64"
         />
       </div>
       {showOwnerFilter && (
@@ -155,4 +155,4 @@ function LeadFilters({ members, view, showOwnerFilter }: LeadFiltersProps) {
   )
 }
 
-export { LeadFilters }
+export { FilterSelect, LeadFilters }

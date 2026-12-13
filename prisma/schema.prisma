@@ -43,6 +43,10 @@ model User {
   /// Set for CLIENT accounts: the client record whose portal they can see.
   clientId           String?
   client             Client?    @relation("ClientAccounts", fields: [clientId], references: [id], onDelete: Cascade)
+  /// Personal MCP token (SHA-256 only; shown once). AI tools act as this user with this user's access.
+  mcpTokenHash       String?    @unique @db.Char(64)
+  mcpTokenCreatedAt  DateTime?
+  mcpTokenLastUsedAt DateTime?
   createdAt          DateTime   @default(now())
   updatedAt          DateTime   @updatedAt
 
@@ -75,6 +79,8 @@ model User {
   whiteboardVersions WhiteboardVersion[]   @relation("WhiteboardVersionCreator")
   whiteboardMemberships WhiteboardMember[]
   whiteboardComments WhiteboardComment[]
+  aiConversations    AiConversation[]
+  mcpRequests        McpRequest[]
   mailbox           Mailbox?
 
   @@index([role, status])
@@ -200,9 +206,13 @@ model OrgSettings {
   mcpTokenCreatedAt      DateTime?
   /// SVG path data drawn in Settings → Billing. Printed on invoices and proposals.
   signatureSvg           String?  @db.Text
+  /// Lead finder: the address outreach emails come from and replies go to. Null = MAIL_FROM.
+  outreachFrom           String?  @db.VarChar(254)
   /// Public key for the website contact form (/api/forms/lead). Null = form off.
   /// Not a secret: it sits in the website's HTML. Rotating it cuts off old copies.
   leadFormKey            String?  @unique @db.VarChar(32)
+  /// Lets the AI read linked WhatsApp messages (lead insights, chat summaries, reply drafts).
+  whatsappAiContext      Boolean  @default(false)
   updatedAt              DateTime @updatedAt
 
   @@map("org_settings")
@@ -617,9 +627,12 @@ model StoredFile {
   folder           String?  @db.VarChar(80)
   /// Company file visible to Owners and Admins only.
   restricted       Boolean  @default(false)
+  /// Media downloaded from the linked WhatsApp account. Owners only.
+  whatsapp         Boolean  @default(false)
   createdAt        DateTime @default(now())
 
   emailAttachments EmailAttachment[]
+  waMessage        WaMessage?
 
   @@index([clientId, createdAt])
   @@index([projectId])
@@ -1080,4 +1093,259 @@ model EmailAttachment {
 
   @@index([emailId])
   @@map("email_attachment")
+}
+
+// ─── WhatsApp (linked device, Owner only) ───────────────────────────────────
+
+/// A WhatsApp conversation from the linked account. jid is WhatsApp's chat id.
+model WaChat {
+  jid           String      @id @db.VarChar(100)
+  name          String?     @db.VarChar(255)
+  /// Digits only, for matching leads and clients. Null for groups and hidden numbers.
+  phone         String?     @db.VarChar(32)
+  isGroup       Boolean     @default(false)
+  unread        Int         @default(0)
+  lastMessageAt DateTime?
+  lastPreview   String?     @db.VarChar(255)
+  messages      WaMessage[]
+
+  @@index([lastMessageAt])
+  @@index([phone])
+  @@map("wa_chat")
+}
+
+model WaMessage {
+  id         String      @id @default(cuid())
+  chatJid    String      @db.VarChar(100)
+  chat       WaChat      @relation(fields: [chatJid], references: [jid], onDelete: Cascade)
+  /// WhatsApp's message id (unique within a chat).
+  waId       String      @db.VarChar(128)
+  fromMe     Boolean
+  /// Group messages: who wrote it.
+  senderJid  String?     @db.VarChar(100)
+  senderName String?     @db.VarChar(255)
+  /// Text or media caption.
+  body       String?     @db.Text
+  /// WhatsApp content type, e.g. conversation, imageMessage.
+  type       String      @db.VarChar(40)
+  mediaMime  String?     @db.VarChar(120)
+  mediaName  String?     @db.VarChar(255)
+  /// Raw message (Baileys BufferJSON) kept for media only, so the file is downloaded the first time it's opened.
+  raw        String?     @db.MediumText
+  fileId     String?     @unique
+  file       StoredFile? @relation(fields: [fileId], references: [id], onDelete: SetNull)
+  sentAt     DateTime
+  editedAt   DateTime?
+  deletedAt  DateTime?
+
+  @@unique([chatJid, waId])
+  @@index([chatJid, sentAt])
+  @@map("wa_message")
+}
+
+// ─── AI assistant (/ai) ─────────────────────────────────────────────────────
+
+enum AiRole {
+  USER
+  ASSISTANT
+  TOOL
+}
+
+enum AiApproval {
+  PENDING
+  APPROVED
+  DECLINED
+}
+
+/// One assistant chat. Private to the person who started it.
+model AiConversation {
+  id        String      @id @default(cuid())
+  userId    String
+  user      User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  title     String      @db.VarChar(120)
+  createdAt DateTime    @default(now())
+  updatedAt DateTime    @updatedAt
+  messages  AiMessage[]
+
+  @@index([userId, updatedAt])
+  @@map("ai_conversation")
+}
+
+model AiMessage {
+  id             String         @id @default(cuid())
+  conversationId String
+  conversation   AiConversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  role           AiRole
+  /// Text for user and assistant turns; the tool's JSON result for tool turns.
+  content        String?        @db.MediumText
+  /// Assistant turns: tool calls the model asked for, [{ id, name, args }].
+  toolCalls      Json?
+  /// Tool turns: the call this answers, and its input.
+  toolCallId     String?        @db.VarChar(100)
+  toolName       String?        @db.VarChar(80)
+  toolArgs       Json?
+  /// Set on tool turns that needed the person's OK (deleting, money, team and settings).
+  approval       AiApproval?
+  isError        Boolean        @default(false)
+  createdAt      DateTime       @default(now())
+
+  @@index([conversationId, createdAt])
+  @@map("ai_message")
+}
+
+/// A sensitive action an assistant asked for through MCP. Nothing happens until this user
+/// presses Approve on /approvals; then the saved input runs exactly once.
+model McpRequest {
+  id        String     @id @default(cuid())
+  userId    String
+  user      User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  tool      String     @db.VarChar(80)
+  /// What it will do, in plain words, written by the CRM (never by the assistant).
+  title     String     @db.VarChar(500)
+  input     Json
+  status    AiApproval @default(PENDING)
+  /// The tool's JSON result, or the error.
+  result    String?    @db.MediumText
+  isError   Boolean    @default(false)
+  createdAt DateTime   @default(now())
+  decidedAt DateTime?
+
+  @@index([userId, status, createdAt])
+  @@map("mcp_request")
+}
+
+// ─── Lead finder (Productivity) ─────────────────────────────────────────────
+
+enum ScoutKind {
+  SHOP
+  POST
+}
+
+enum ScoutStage {
+  /// In the shop list, not looked at yet.
+  FOUND
+  /// Website check done (or post added); waiting to be judged.
+  CHECKED
+  ASSESSED
+  APPROVED
+  REJECTED
+  CONTACTED
+  /// Never contacted within 90 days: personal details deleted, name kept so it isn't found again.
+  EXPIRED
+}
+
+enum ScoutVerdict {
+  CONTACT
+  SKIP
+  UNSURE
+}
+
+/// A possible customer found in open data or a public post. Separate from Lead, which is the sales pipeline.
+model ScoutLead {
+  id         String     @id @default(cuid())
+  kind       ScoutKind
+  stage      ScoutStage @default(FOUND)
+  /// SHA-256 of the map record's ID or the post's link, so nothing is added twice.
+  sourceKey  String     @unique @db.Char(64)
+  /// Shop name or post title
+  name       String     @db.VarChar(200)
+  /// Shop category or social network
+  category   String     @db.VarChar(80)
+  address    String?    @db.VarChar(500)
+  country    String?    @db.Char(2)
+  /// Key in lib/lead-finder/areas.ts. Empty for posts.
+  area       String?    @db.VarChar(20)
+  /// UK company number, once the shop is matched to an active company on the register.
+  company    String?    @db.VarChar(10)
+  /// The shop's social page, or the post itself
+  url        String?    @db.Text
+  website    String?    @db.Text
+  domain     String?    @db.VarChar(255)
+  confidence Float      @default(0)
+  author     String?    @db.VarChar(120)
+  text       String?    @db.Text
+  postedAt   DateTime?
+  source     String     @db.VarChar(120)
+  foundAt    DateTime   @default(now())
+  checkedAt  DateTime?
+
+  verdict      ScoutVerdict?
+  need         Int?
+  fit          Int?
+  proof        Int?
+  reachable    Int?
+  score        Int?
+  problem      String?       @db.VarChar(500)
+  service      String?       @db.VarChar(200)
+  evidence     Json?
+  subject      String?       @db.VarChar(255)
+  body         String?       @db.Text
+  assessedAt   DateTime?
+  decidedAt    DateTime?
+  rejectReason String?       @db.VarChar(120)
+  /// Set only when the CRM itself emailed this lead.
+  sentAt       DateTime?
+  sentTo       String?       @db.VarChar(254)
+
+  contacts ScoutContact[]
+  pages    ScoutPage[]
+
+  @@index([stage, score])
+  @@index([sentAt])
+  @@map("scout_lead")
+}
+
+enum ScoutContactKind {
+  EMAIL
+  PHONE
+}
+
+model ScoutContact {
+  id     String           @id @default(cuid())
+  leadId String
+  lead   ScoutLead        @relation(fields: [leadId], references: [id], onDelete: Cascade)
+  kind   ScoutContactKind
+  value  String           @db.VarChar(254)
+  source String           @db.VarChar(255)
+
+  @@unique([leadId, kind, value])
+  @@index([kind, value])
+  @@map("scout_contact")
+}
+
+enum ScoutPageKind {
+  RECORD
+  SEARCH
+  SITE
+}
+
+/// What was read about a shop. Evidence quotes must be found word for word in these.
+model ScoutPage {
+  id     Int           @id @default(autoincrement())
+  leadId String
+  lead   ScoutLead     @relation(fields: [leadId], references: [id], onDelete: Cascade)
+  kind   ScoutPageKind
+  url    String        @db.Text
+  text   String        @db.MediumText
+  readAt DateTime      @default(now())
+
+  @@index([leadId])
+  @@map("scout_page")
+}
+
+enum ScoutBlockKind {
+  DOMAIN
+  EMAIL
+  PHONE
+  AUTHOR
+}
+
+/// Do-not-contact list. Permanent, and checked when leads are added, approved and emailed.
+model ScoutBlock {
+  kind    ScoutBlockKind
+  value   String         @db.VarChar(254)
+  addedAt DateTime       @default(now())
+
+  @@id([kind, value])
+  @@map("scout_block")
 }

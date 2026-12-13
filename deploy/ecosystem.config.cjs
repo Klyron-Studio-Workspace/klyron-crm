@@ -8,7 +8,7 @@ module.exports = {
       name: "klyron-crm",
       cwd: __dirname + "/..",
       script: "node_modules/next/dist/bin/next",
-      args: "start -p 3000",
+      args: "start -p 3100", // 3000 is taken by MEPF Suite on the shared VPS
       exec_mode: "fork",
       instances: 1,
       env: { NODE_ENV: "production" },

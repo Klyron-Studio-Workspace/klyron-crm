@@ -30,12 +30,15 @@ export async function teamCanSeeClient(user: CurrentUser, clientId: string) {
 
 /**
  * Read access:
+ * - WhatsApp media: Owners only;
  * - the uploader, always (covers files not yet attached to a message);
  * - chat files: anyone who can see the channel;
  * - client files: the team with Files access, and that client's portal accounts
  *   when the file is shared with them.
  */
 export async function canReadFile(user: CurrentUser, file: StoredFile) {
+  // WhatsApp media belongs to the Owner's linked account.
+  if (file.whatsapp) return user.role === "OWNER"
   if (file.uploadedById === user.id) return true
 
   if (file.channelId) {

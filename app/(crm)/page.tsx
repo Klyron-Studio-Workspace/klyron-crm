@@ -12,10 +12,43 @@ import { formatDateTime, formatRelative } from "@/lib/format"
 import { getMyDueFollowUps, getPipelineSummary, getRecentLeads } from "@/lib/leads/queries"
 import { getMyTasks } from "@/lib/projects/queries"
 import { formatMoney, formatTotals } from "@/lib/money"
+import { startOfMonthInZone, startOfYearInZone } from "@/lib/time"
+import { cn } from "@/lib/utils"
 
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`
 
-export default async function DashboardPage() {
+const periods = {
+  month: { label: "This month", suffix: "this month", since: () => startOfMonthInZone() },
+  year: { label: "This year", suffix: "this year", since: () => startOfYearInZone() },
+  all: { label: "All time", suffix: "all time", since: () => null },
+} as const
+type Period = keyof typeof periods
+
+function PeriodSwitch({ period }: { period: Period }) {
+  return (
+    <div role="group" aria-label="Period" className="inline-flex rounded-md border border-border bg-background p-0.5">
+      {(Object.keys(periods) as Period[]).map((key) => (
+        <Link
+          key={key}
+          href={key === "month" ? "/" : `/?period=${key}`}
+          scroll={false}
+          aria-current={period === key ? "page" : undefined}
+          className={cn(
+            "inline-flex h-7 items-center rounded-sm px-2.5 text-sm text-muted-foreground transition-colors duration-150 ease-out hover:text-foreground",
+            period === key && "bg-muted font-medium text-foreground"
+          )}
+        >
+          {periods[key].label}
+        </Link>
+      ))}
+    </div>
+  )
+}
+
+export default async function DashboardPage({ searchParams }: PageProps<"/">) {
+  const { period: rawPeriod } = await searchParams
+  const period: Period = rawPeriod === "year" || rawPeriod === "all" ? rawPeriod : "month"
+  const { suffix } = periods[period]
   const user = await requireTeamUser()
   const firstName = user.name.split(" ")[0]
   const [canSeeLeads, canSeeProjects] = await Promise.all([can(user, "leads", "READ"), can(user, "projects", "READ")])
@@ -32,7 +65,7 @@ export default async function DashboardPage() {
   }
 
   const [summary, followUps, recent] = await Promise.all([
-    getPipelineSummary(user),
+    getPipelineSummary(user, periods[period].since()),
     getMyDueFollowUps(user),
     getRecentLeads(user),
   ])
@@ -40,13 +73,18 @@ export default async function DashboardPage() {
 
   return (
     <>
-      <PageHeader editorial title={`Welcome back, ${firstName}.`} description="Pipeline and follow-ups at a glance." />
+      <PageHeader
+        editorial
+        title={`Welcome back, ${firstName}.`}
+        description="Pipeline and follow-ups at a glance."
+        actions={<PeriodSwitch period={period} />}
+      />
 
       <section aria-label="Key metrics" className="grid grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-4">
         <StatCard label="Open pipeline" value={formatTotals(summary.openValue, { compact: true })} hint={plural(summary.openCount, "open lead")} />
-        <StatCard label="Won this month" value={formatTotals(summary.wonValue, { compact: true })} hint={`${plural(summary.wonCount, "deal")} closed`} />
-        <StatCard label="Win rate this month" value={summary.winRate === null ? "—" : `${summary.winRate}%`} hint="Won vs. lost, closed this month" />
-        <StatCard label="New leads this month" value={String(summary.newCount)} />
+        <StatCard label={`Won ${suffix}`} value={formatTotals(summary.wonValue, { compact: true })} hint={`${plural(summary.wonCount, "deal")} closed`} />
+        <StatCard label={`Win rate ${suffix}`} value={summary.winRate === null ? "—" : `${summary.winRate}%`} hint={`Won vs. lost, closed ${suffix}`} />
+        <StatCard label={`New leads ${suffix}`} value={String(summary.newCount)} />
       </section>
 
       <div className="grid gap-6 lg:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)]">

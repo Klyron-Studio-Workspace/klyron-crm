@@ -1,5 +1,6 @@
 import "server-only"
 
+import { actingUser } from "@/lib/auth/acting"
 import { db } from "@/lib/db"
 import type { ActorType, Prisma } from "@/lib/generated/prisma/client"
 import { getRequestInfo } from "@/lib/request"
@@ -30,6 +31,8 @@ type LogEventInput = {
  */
 export async function logEvent({ actor, action, entity, metadata }: LogEventInput) {
   const { ipAddress, userAgent } = await getRequestInfo()
+  // Anything an AI assistant did through MCP is marked as such.
+  const viaMcp = actingUser() && (!metadata || (typeof metadata === "object" && !Array.isArray(metadata)))
   await db.event.create({
     data: {
       actorType: actor.type,
@@ -38,7 +41,7 @@ export async function logEvent({ actor, action, entity, metadata }: LogEventInpu
       action,
       entityType: entity?.type,
       entityId: entity?.id,
-      metadata,
+      metadata: viaMcp ? { ...(metadata as Prisma.InputJsonObject | undefined), via: "mcp" } : metadata,
       ipAddress,
       userAgent,
     },

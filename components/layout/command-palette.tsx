@@ -23,7 +23,7 @@ import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { logout } from "@/lib/actions/auth"
 import { searchRecords, type SearchHit } from "@/lib/actions/search"
-import { navSections } from "@/lib/navigation"
+import { navSections, productivityNavSections } from "@/lib/navigation"
 import { setTheme } from "@/lib/theme"
 import { cn } from "@/lib/utils"
 
@@ -57,7 +57,7 @@ function CommandPalette({ hiddenHrefs }: { hiddenHrefs: string[] }) {
 
   const commands = useMemo<Command[]>(() => {
     const go = (href: string) => () => router.push(href)
-    const pages = navSections
+    const pages = [...navSections, ...productivityNavSections]
       .flatMap((s) => s.items)
       .filter((item) => !hiddenHrefs.includes(item.href))
       .map((item) => ({ id: item.href, group: "Go to", label: item.title, icon: item.icon, run: go(item.href) }))

@@ -3,6 +3,7 @@ import "server-only"
 import { cache } from "react"
 import { notFound, redirect } from "next/navigation"
 
+import { actingUser } from "@/lib/auth/acting"
 import {
   defaultPermissions,
   hasAccess,
@@ -28,6 +29,8 @@ export type CurrentUser = {
 }
 
 export const getCurrentUser = cache(async (): Promise<CurrentUser | null> => {
+  const acting = actingUser()
+  if (acting) return acting
   const token = await readSessionToken()
   if (!token) return null
   const session = await validateSessionToken(token)

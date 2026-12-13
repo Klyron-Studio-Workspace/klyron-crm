@@ -8,6 +8,7 @@ import { emailInvoice, financeAudience } from "@/lib/finance/delivery"
 import { dayKey } from "@/lib/format"
 import { formatMoney } from "@/lib/money"
 import { notify } from "@/lib/notifications"
+import { purgeOldFoundLeads } from "@/lib/lead-finder/leads"
 
 const MINUTE = 60_000
 const ORPHAN_AGE_MS = 24 * 60 * MINUTE
@@ -100,6 +101,7 @@ export function startScheduler() {
   setInterval(safely("empty calls", endAbandonedCalls), MINUTE).unref()
   setInterval(safely("meeting notes", runPendingNotes), MINUTE).unref()
   setInterval(safely("orphan uploads", cleanOrphanUploads), 60 * MINUTE).unref()
+  setInterval(safely("old found leads", purgeOldFoundLeads), 60 * MINUTE).unref()
   setInterval(safely("payment reminders", runPaymentReminders), 60 * MINUTE).unref()
   setTimeout(safely("payment reminders", runPaymentReminders), 30_000).unref()
   setTimeout(safely("reminders", runDueReminders), 5_000).unref()
