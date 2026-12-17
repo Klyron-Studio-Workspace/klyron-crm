@@ -142,12 +142,7 @@ const rules: Record<string, Rule> = {
     return { title: `Delete the whiteboard ${board.name}, with its history and comments` }
   },
 
-  // Lead finder. The draft's exact text and address are saved with the request, and the tool refuses if they changed.
-  approve_found_lead: async (_user, input) => {
-    const l = await foundLead(input)
-    if (!l.body) throw new ToolError("This lead has no draft yet.")
-    return { title: `Approve the draft for ${l.name}. This doesn't send it`, input: { foundLeadId: l.id, subject: l.subject ?? "", body: l.body } }
-  },
+  // Lead finder. Approving runs straight away; emailing, blocking and deleting wait. The email's exact text and address are saved with the request, and the tool refuses if they changed.
   email_found_lead: async (user, input) => {
     const l = await foundLead(input)
     const sender = await getSender(user.name, l.country)
@@ -157,6 +152,8 @@ const rules: Record<string, Rule> = {
     return { title: `Approve and email the draft to ${l.name} at ${to}`, input: { foundLeadId: l.id, to, subject: l.subject, body: l.body, footer: sender.footer } }
   },
   never_contact_found_lead: async (_user, input) => ({ title: `Never contact ${(await foundLead(input)).name} again. This can't be undone` }),
+  move_found_lead: async (_user, input) => (input.to === "never" ? { title: `Never contact ${(await foundLead(input)).name} again. This can't be undone` } : null),
+  delete_found_lead: async (_user, input) => ({ title: `Delete ${(await foundLead(input)).name} from the lead finder. A later search may find it again` }),
 }
 
 /** Null when the tool may run now. A delete or send tool without a rule is held too, so a new one can't slip past. */
