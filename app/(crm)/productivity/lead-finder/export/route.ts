@@ -58,7 +58,7 @@ export async function GET(request: Request) {
   if (!isTab(tab)) return new Response("Unknown list", { status: 400 })
   const filters = readFilters((key) => params.get(key))
   const ids = (params.get("ids") ?? "").split(",").filter(Boolean).slice(0, 500)
-  const where = ids.length ? { AND: [listWhere(tab, filters), { id: { in: ids } }] } : listWhere(tab, filters)
+  const where = ids.length ? { AND: [listWhere(tab, filters, user.id), { id: { in: ids } }] } : listWhere(tab, filters, user.id)
   const leads = await db.scoutLead.findMany({ where, orderBy: orderOf(readSort(params.get("sort"), params.get("dir"))), include: { contacts: { orderBy: { id: "asc" } } } })
   const label = tab === "all" ? "All leads" : STATUSES[tab].label
   const file = await writeExcelFile(leads, { columns: sheetColumns, sheet: label, stickyRowsCount: 1 }).toBuffer()

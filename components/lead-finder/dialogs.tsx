@@ -84,7 +84,7 @@ export function FindLeadsDialog({ running, children }: { running: boolean; child
       <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-2xl">
         <DialogHeader>
           <DialogTitle>Find leads</DialogTitle>
-          <DialogDescription>These run in the background, one at a time for the whole team. You can close this and keep working.</DialogDescription>
+          <DialogDescription>Your own search, run in the background. Colleagues can run theirs at the same time without touching yours. You can close this and keep working.</DialogDescription>
         </DialogHeader>
         {children}
       </DialogContent>

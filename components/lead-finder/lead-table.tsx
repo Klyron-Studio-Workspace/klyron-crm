@@ -26,11 +26,15 @@ export type TableRowData = {
   ai: "contact" | "unsure" | "skip" | null
   status: string
   found: string
+  /** "You", a colleague's name, or "Unassigned". */
+  owner: string
 }
 
 type Props = {
   rows: TableRowData[]
   showStatus: boolean
+  /** Shown when the list holds more than the person's own leads. */
+  showOwner: boolean
   canWrite: boolean
   aiOn: boolean
   moveTo: { value: string; label: string }[]
@@ -42,7 +46,7 @@ type Props = {
 
 const aiBadge = { contact: "success", unsure: "warning", skip: "neutral" } as const
 
-export function LeadTable({ rows, showStatus, canWrite, aiOn, moveTo, exportHref, page, pages, total }: Props) {
+export function LeadTable({ rows, showStatus, showOwner, canWrite, aiOn, moveTo, exportHref, page, pages, total }: Props) {
   const router = useRouter()
   const pathname = usePathname()
   const params = useSearchParams()
@@ -133,6 +137,7 @@ export function LeadTable({ rows, showStatus, canWrite, aiOn, moveTo, exportHref
             {sortLink("score", "Score", "text-right")}
             <TableHead className="hidden sm:table-cell">AI says</TableHead>
             {showStatus && <TableHead className="hidden sm:table-cell">Status</TableHead>}
+            {showOwner && <TableHead className="hidden sm:table-cell">Owner</TableHead>}
             {sortLink("found", "Found", "hidden md:table-cell")}
           </TableRow>
         </TableHeader>
@@ -150,7 +155,7 @@ export function LeadTable({ rows, showStatus, canWrite, aiOn, moveTo, exportHref
               )}
               <TableCell className="max-w-72">
                 <Link href={href({ lead: r.id })} scroll={false} className="block truncate font-medium hover:underline">{r.name}</Link>
-                <span className="block truncate text-xs text-muted-foreground">{r.type}<span className="md:hidden">{r.place && `, ${r.place}`}</span>{showStatus && <span className="sm:hidden"> · {r.status}</span>}</span>
+                <span className="block truncate text-xs text-muted-foreground">{r.type}<span className="md:hidden">{r.place && `, ${r.place}`}</span>{showStatus && <span className="sm:hidden"> · {r.status}</span>}{showOwner && <span className="sm:hidden"> · {r.owner}</span>}</span>
               </TableCell>
               <TableCell className="hidden max-w-40 truncate text-muted-foreground md:table-cell">{r.place}</TableCell>
               <TableCell className="hidden max-w-56 truncate lg:table-cell">{r.email ?? <span className="text-muted-foreground">none</span>}</TableCell>
@@ -162,6 +167,7 @@ export function LeadTable({ rows, showStatus, canWrite, aiOn, moveTo, exportHref
                 {r.ai ? <Badge variant={aiBadge[r.ai]}>{r.ai}</Badge> : <span className="text-xs text-muted-foreground">not judged</span>}
               </TableCell>
               {showStatus && <TableCell className="hidden text-muted-foreground sm:table-cell">{r.status}</TableCell>}
+              {showOwner && <TableCell className={cn("hidden max-w-32 truncate sm:table-cell", r.owner !== "You" && "text-muted-foreground")}>{r.owner}</TableCell>}
               <TableCell className="hidden whitespace-nowrap text-muted-foreground md:table-cell">{r.found}</TableCell>
             </TableRow>
           ))}

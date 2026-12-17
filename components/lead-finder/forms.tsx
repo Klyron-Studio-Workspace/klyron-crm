@@ -1,45 +1,69 @@
 "use client"
 
 import * as React from "react"
-import { useFormStatus } from "react-dom"
-import { usePathname, useRouter, useSearchParams } from "next/navigation"
+import { useRouter } from "next/navigation"
 
 import { FormAlert } from "@/components/forms/form-alert"
 import { FormField } from "@/components/forms/form-field"
 import { Button } from "@/components/ui/button"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
-import { runFinderJob, saveFinderSender } from "@/lib/actions/lead-finder"
+import { saveFinderSender, startSearchAction, stopSearchAction } from "@/lib/actions/lead-finder"
+import type { FormState } from "@/lib/actions/state"
+import { useToast } from "@/components/ui/toast"
 
-/** Where to come back to after starting or stopping a job. */
-function Back() {
-  const pathname = usePathname()
-  const params = useSearchParams()
-  return <input type="hidden" name="back" value={`${pathname}?${params}`} />
+/** Starts or stops a search; the answer shows as a toast. */
+function useSearchAction(action: typeof startSearchAction) {
+  const toast = useToast()
+  return React.useActionState<FormState | undefined, FormData>(async (prev, data) => {
+    const answer = await action(prev, data)
+    if (answer?.error) toast.add({ type: "error", title: "Nothing started", description: answer.error })
+    else if (answer?.message) toast.add({ type: "success", title: answer.message })
+    return answer
+  }, undefined)
 }
 
-function JobSubmit({ name, primary, disabled, children }: { name: string; primary?: boolean; disabled?: boolean; children: React.ReactNode }) {
-  const { pending } = useFormStatus()
-  return <Button type="submit" name="job" value={name} variant={primary ? "default" : "secondary"} disabled={disabled || pending}>{children}</Button>
-}
+/** Why a button is greyed out, right under it. */
+const Why = ({ children }: { children: React.ReactNode }) => (children ? <p className="text-xs text-muted-foreground">{children}</p> : null)
 
-export function JobButton(props: React.ComponentProps<typeof JobSubmit>) {
-  return <form action={runFinderJob}><Back /><JobSubmit {...props} /></form>
-}
-
-export function GetMoreForm({ places, place, disabled }: { places: { value: string; label: string }[]; place: string; disabled: boolean }) {
+export function SearchButton({ kind, disabled, why, children }: { kind: "reddit" | "judge"; disabled?: boolean; why?: string | null; children: React.ReactNode }) {
+  const [, action, pending] = useSearchAction(startSearchAction)
   return (
-    <form action={runFinderJob} className="flex flex-wrap items-center gap-2">
-      <Back />
-      <Select key={place} name="place" items={places} defaultValue={place}>
-        <SelectTrigger aria-label="City" className="h-9! min-w-64"><SelectValue /></SelectTrigger>
-        <SelectContent>{places.map((p) => <SelectItem key={p.value} value={p.value}>{p.label}</SelectItem>)}</SelectContent>
-      </Select>
-      <JobSubmit name="more" primary disabled={disabled}>Find shops</JobSubmit>
+    <form action={action} className="flex flex-col items-start gap-1">
+      <input type="hidden" name="kind" value={kind} />
+      <Button type="submit" variant="secondary" disabled={disabled || pending}>{pending ? "Starting…" : children}</Button>
+      <Why>{disabled && why}</Why>
     </form>
   )
 }
 
-/** Keeps the progress numbers moving while a job runs. */
+export function FindShopsForm({ places, place, disabled, why }: { places: { value: string; label: string }[]; place: string; disabled: boolean; why?: string | null }) {
+  const [, action, pending] = useSearchAction(startSearchAction)
+  return (
+    <form action={action} className="flex flex-col gap-1">
+      <input type="hidden" name="kind" value="shops" />
+      <div className="flex flex-wrap items-center gap-2">
+        <Select key={place} name="place" items={places} defaultValue={place}>
+          <SelectTrigger aria-label="City" className="h-9! min-w-64"><SelectValue /></SelectTrigger>
+          <SelectContent>{places.map((p) => <SelectItem key={p.value} value={p.value}>{p.label}</SelectItem>)}</SelectContent>
+        </Select>
+        <Button type="submit" disabled={disabled || pending}>{pending ? "Starting…" : "Find shops"}</Button>
+      </div>
+      <Why>{disabled && why}</Why>
+    </form>
+  )
+}
+
+export function StopSearch({ id, label = "Stop" }: { id: string; label?: string }) {
+  const [, action, pending] = useSearchAction(stopSearchAction)
+  return (
+    <form action={action}>
+      <input type="hidden" name="id" value={id} />
+      <Button type="submit" variant="secondary" size="sm" disabled={pending}>{pending ? "Stopping…" : label}</Button>
+    </form>
+  )
+}
+
+/** Keeps the progress numbers moving while a search runs. */
 export function AutoRefresh() {
   const router = useRouter()
   React.useEffect(() => {

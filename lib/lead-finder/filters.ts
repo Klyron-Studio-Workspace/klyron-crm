@@ -24,8 +24,8 @@ export function readFilters(get: (key: string) => unknown): Filters {
 }
 
 
-/** Whose leads: mine (the default), all, unassigned, or one person's id. */
-export type Who = "mine" | "all" | "unassigned" | (string & {})
+/** Whose leads: mine (the default), everyone, unassigned, or one person's id. */
+export type Who = "mine" | "everyone" | "unassigned" | (string & {})
 export const whoOf = (filters: Filters): Who => filters.who || "mine"
 
 /** `me` is the person looking. Without one (no signed-in person), every owner is shown. */
@@ -35,7 +35,7 @@ export function filterWhere({ who, q, place, type, score, ai, source }: Filters,
   const scope = who || "mine"
   if (scope === "unassigned") and.push({ ownerId: null })
   else if (scope === "mine") { if (me) and.push({ ownerId: me }) }
-  else if (scope !== "all") and.push({ ownerId: scope })
+  else if (scope !== "everyone") and.push({ ownerId: scope })
   if (isArea(place)) and.push({ area: place })
   else if (place && Object.hasOwn(COUNTRIES, place)) and.push({ country: place })
   if (type) and.push({ category: type })

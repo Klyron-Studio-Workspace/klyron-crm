@@ -1,14 +1,16 @@
 import Link from "next/link"
 import { ChevronLeftIcon, ChevronRightIcon } from "lucide-react"
 
-import { AiButtons, ContactsForm, CopyReply, DeleteLead, DetailsForm, MarkSent, MessageForm, NoteForm, PanelShell, ScoreForm, SendBox, StatusControl } from "@/components/lead-finder/panel-sections"
+import { AiButtons, ContactsForm, CopyReply, DeleteLead, DetailsForm, MarkSent, MessageForm, NoteForm, OwnerControl, PanelShell, ScoreForm, SendBox, StatusControl } from "@/components/lead-finder/panel-sections"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import type { CurrentUser } from "@/lib/auth/dal"
+import { db } from "@/lib/db"
 import { formatDateTime } from "@/lib/format"
 import { AREAS, areaItems, COUNTRIES, type AreaKey } from "@/lib/lead-finder/areas"
 import { blockReason, emailsOf, getSender, type FullLead } from "@/lib/lead-finder/leads"
 import { historyOf } from "@/lib/lead-finder/manage"
+import { canTake, canWork, notYours } from "@/lib/lead-finder/owners"
 import { ageDays, footer, type Evidence } from "@/lib/lead-finder/rules"
 import { STATUS_KEYS, STATUSES, statusOf, type Status } from "@/lib/lead-finder/status"
 
@@ -39,10 +41,17 @@ function nextStep(lead: FullLead, status: Status, blocked: string | null, canSen
 
 const placeLabel = (lead: FullLead) => (lead.area ? `${AREAS[lead.area as AreaKey]?.label ?? lead.area}, ${COUNTRIES[lead.country ?? ""] ?? lead.country}` : COUNTRIES[lead.country ?? ""] ?? lead.country ?? "")
 
-export async function LeadPanel({ lead, user, canWrite, aiOn, closeHref, prevHref, nextHref, back }: Props) {
+export async function LeadPanel({ lead, user, canWrite: teamCanWrite, aiOn, closeHref, prevHref, nextHref, back }: Props) {
   const isShop = lead.kind === "SHOP"
   const status = statusOf(lead)
   if (status === "expired") return null
+  // A colleague's lead is look only: every control below follows canWrite.
+  const canWrite = teamCanWrite && canWork(user, lead)
+  const [owner, people] = await Promise.all([
+    lead.ownerId ? db.user.findUnique({ where: { id: lead.ownerId }, select: { name: true } }) : null,
+    canWrite ? db.user.findMany({ where: { role: { not: "CLIENT" }, id: { not: lead.ownerId ?? "" } }, orderBy: { name: "asc" }, select: { id: true, name: true } }) : [],
+  ])
+  const ownerName = lead.ownerId === user.id ? "You" : owner?.name ?? "Unassigned"
   const details = { name: lead.name, category: lead.category.replaceAll("_", " "), address: lead.address ?? "", website: lead.website ?? "", url: lead.url ?? "", author: lead.author ?? "", text: lead.text ?? "", postedAt: lead.postedAt?.toISOString().slice(0, 10) ?? "", place: lead.area ?? lead.country ?? "" }
   const [blocked, sender, history] = await Promise.all([blockReason(lead), getSender(user.name, lead), historyOf(lead.id, lead)])
   const emails = emailsOf(lead)
@@ -85,6 +94,8 @@ export async function LeadPanel({ lead, user, canWrite, aiOn, closeHref, prevHre
           <p className="text-xs font-medium tracking-wide text-muted-foreground uppercase">Next step</p>
           <p className="mt-0.5 text-foreground">{nextStep(lead, status, blocked, sender.canSend, aiOn)}</p>
         </div>
+        <OwnerControl id={lead.id} owner={ownerName} canTake={teamCanWrite && canTake(user, lead)} canGive={canWrite} people={people} />
+        {teamCanWrite && !canWrite && lead.ownerId && <p className="text-muted-foreground">{notYours(owner?.name ?? null)} You can look, but not change it.</p>}
         {canWrite && <StatusControl id={lead.id} stage={lead.stage} current={STATUSES[status].label} options={moveOptions} locked={locked} />}
         {canWrite && aiOn && status !== "never" && status !== "sent" && <AiButtons id={lead.id} canDraft={status !== "approved"} />}
       </header>

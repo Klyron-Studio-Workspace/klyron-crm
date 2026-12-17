@@ -16,7 +16,7 @@ import { useToast } from "@/components/ui/toast"
 import type { FormState } from "@/lib/actions/state"
 import {
   addNoteAction, deleteLeadAction, draftOneAction, emailFoundLead, judgeOneAction, moveLeadAction,
-  saveContactsAction, saveDetailsAction, saveMessageAction, saveScoreAction,
+  saveContactsAction, saveDetailsAction, saveMessageAction, saveScoreAction, giveLeadAction, takeLeadAction,
 } from "@/lib/actions/lead-finder"
 import { cn } from "@/lib/utils"
 
@@ -308,5 +308,37 @@ export function DeleteLead({ id, back }: { id: string; back: string }) {
       </Button>
       {state?.error && <FormAlert tone="error">{state.error}</FormAlert>}
     </form>
+  )
+}
+
+/** Who owns the lead, with Take it for Unassigned leads and Give to… for the owner (or an Owner or Admin). */
+export function OwnerControl({ id, owner, canTake, canGive, people }: { id: string; owner: string; canTake: boolean; canGive: boolean; people: { id: string; name: string }[] }) {
+  const take = useSaved(takeLeadAction)
+  const give = useSaved(giveLeadAction)
+  const [to, setTo] = React.useState("")
+  const error = take.state?.error ?? give.state?.error
+  return (
+    <div className="flex flex-col gap-2">
+      <div className="flex flex-wrap items-center gap-2">
+        <p className="mr-auto"><span className="text-muted-foreground">Owner: </span><span className="font-medium">{owner}</span></p>
+        {canTake && (
+          <form onSubmit={take.submit}>
+            <input type="hidden" name="id" value={id} />
+            <Button type="submit" size="sm" disabled={take.pending}>{take.pending ? "Taking…" : "Take it"}</Button>
+          </form>
+        )}
+        {canGive && people.length > 0 && (
+          <form onSubmit={give.submit} className="flex items-center gap-2">
+            <input type="hidden" name="id" value={id} />
+            <Select name="to" items={people.map((p) => ({ value: p.id, label: p.name }))} value={to} onValueChange={(v) => setTo(String(v ?? ""))}>
+              <SelectTrigger aria-label="Give this lead to" size="sm" className="min-w-36"><SelectValue placeholder="Give to…" /></SelectTrigger>
+              <SelectContent>{people.map((p) => <SelectItem key={p.id} value={p.id}>{p.name}</SelectItem>)}</SelectContent>
+            </Select>
+            <Button type="submit" size="sm" variant="secondary" disabled={!to || give.pending}>{give.pending ? "Handing over…" : "Hand over"}</Button>
+          </form>
+        )}
+      </div>
+      {error && <FormAlert tone="error">{error}</FormAlert>}
+    </div>
   )
 }

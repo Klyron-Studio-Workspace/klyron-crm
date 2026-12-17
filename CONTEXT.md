@@ -189,10 +189,11 @@ Bring Klyron AI into the rest of the CRM:
 - The page, its tab counts and the Excel export all use `filters.ts`, so the file always matches the list. Tables: `scout_*`.
 - Judging uses Groq (`GROQ_API_KEY`), per lead from the panel or in batches, or Claude through MCP. **No background job may approve or send.** A person sends, with the Send button or on `/approvals`, at most 10 emails per 24 hours for the whole team.
 - The postal address on emails is Settings → Billing. "Send as" is under Sender details.
-- Jobs run in this process, one at a time. A restart loses only the lead in progress.
+- **Leads have owners** (`ownerId`; rules in `owners.ts`, unit tested). A lead belongs to whoever's search found it or who added it; older found leads start Unassigned. The page shows "My leads" by default (filter `who`: mine, everyone, unassigned or a person's id), and the To do line counts your own. A colleague's lead is look only; Owners and Admins can change every lead. **Take it** claims an Unassigned lead (one database step, so two people can't both get it), **Give to…** hands one over. Every change in `manage.ts` checks the owner first (`workProblem`), and so do the AI tools. Country rules, the do-not-contact list and the 10 emails a day stay team-wide.
+- **Searches** (`searches.ts`, table `scout_search`) belong to one person, one at a time each, and run side by side inside this process. A city search downloads the shop list if none is left, then claims 20 unchecked shops at a time (`claimedBy`, in one update, so two searches of one city split it: `npm run test:claims`), checks them, judges the owner's new ones, and repeats until the city is used up. Used-up AI allowance pauses it for an hour, web search trouble for 30 minutes (failed after 3 in a row); the scheduler wakes paused searches and carries on running ones after a restart, releasing stale claims first. Stop releases its claims. The bar at the top of the page shows everyone's searches.
 - Personal details of leads nobody contacted are deleted after 90 days (scheduler); Never contact leads keep theirs.
 - One-time data move from the old Lead Scout app: `prisma/import-lead-scout.ts`.
-- Later ideas, not built yet: turning found leads into pipeline leads, follow-up sequences and a "replied" status, editing cities/types/searches/pitch in the app, more than one job at a time.
+- Later ideas, not built yet: turning found leads into pipeline leads, follow-up sequences and a "replied" status, editing cities/types/searches/pitch in the app.
 
 ### Phase 8 — In progress
 - **Whiteboard** (`/whiteboard`): persistent visual boards with an infinite-feeling SVG canvas, pan/zoom,

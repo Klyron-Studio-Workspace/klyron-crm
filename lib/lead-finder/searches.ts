@@ -89,6 +89,9 @@ export async function latestSearchOf(userId: string) {
   return s ? view(s) : null
 }
 
+/** Ended in the last 12 hours, so the person still sees how their search ended. */
+export const endedLately = (s: SearchView) => Boolean(s.endedAt && Date.now() - s.endedAt.getTime() < 12 * 3600_000)
+
 // ─── Running ────────────────────────────────────────────────────────────────
 
 function launch(search: ScoutSearch, ownerName: string) {

@@ -10,9 +10,9 @@ import { AREAS, COUNTRIES, type AreaKey } from "@/lib/lead-finder/areas"
 import { FILTER_KEYS } from "@/lib/lead-finder/filter-keys"
 import { isTab, listWhere, orderOf, readFilters, readSort } from "@/lib/lead-finder/filters"
 import { assessmentSchema, describeLead, draftLead, judgeLead } from "@/lib/lead-finder/judge"
-import { currentJob, isJob, startJob, stopJob } from "@/lib/lead-finder/jobs"
 import { emailsOf, getFoundLead, getSender, saveAssessment, saveDraft, sendFoundLead } from "@/lib/lead-finder/leads"
-import { addLead, addNote, deleteLead, moveLead, NETWORKS, saveMessage, setContacts, setMyScore, undoDecision, updateDetails } from "@/lib/lead-finder/manage"
+import { addLead, addNote, deleteLead, giveLead, moveLead, NETWORKS, saveMessage, setContacts, setMyScore, takeLead, undoDecision, updateDetails, workProblem } from "@/lib/lead-finder/manage"
+import { activeSearches, latestSearchOf, startSearch, stopSearch, type SearchView } from "@/lib/lead-finder/searches"
 import { REVIEW_GUIDE } from "@/lib/lead-finder/prompt"
 import { STATUS_KEYS, STATUSES, statusOf, type Status } from "@/lib/lead-finder/status"
 import { id, limit, schema, ToolError, type Tool } from "@/lib/mcp/shared"
@@ -23,7 +23,10 @@ const done = async (problems: string[] | Promise<string[]>, answer: Record<strin
   const p = await problems
   return p.length ? refuse(p) : answer
 }
-const jobs = ["more", "judge", "reddit", "shops", "stop"] as const
+const searchKinds = ["shops", "judge", "reddit", "stop"] as const
+/** Refuses a change to a colleague's lead, the same as the page does. */
+const mustWork = async (user: CurrentUser, foundLeadId: string) => { const no = await workProblem(user, foundLeadId); if (no) refuse([no]) }
+const searchView = (s: SearchView, me: string) => ({ id: s.id, whose: s.ownerId === me ? "yours" : s.ownerName, what: s.label, state: s.state.toLowerCase(), doing: s.doing, found: Object.values(s.counts), ...(s.ownerId === me ? { log: s.log.slice(-10) } : {}) })
 const leadId = schema.object({ foundLeadId: schema.string() }, ["foundLeadId"])
 const statusEnum = { enum: STATUS_KEYS }
 const statusList = STATUS_KEYS.map((s) => `${s} = ${STATUSES[s].label}`).join(", ")
@@ -37,6 +40,7 @@ const simple = (name: string, description: string, act: (user: CurrentUser, foun
 
 const listInput = schema.object({
   status: schema.string(`Which tab: all, or ${statusList}. Default all.`, { enum: ["all", ...STATUS_KEYS] }),
+  who: schema.string("Whose leads: mine (the default), everyone, unassigned, or a team member's user id"),
   q: schema.string("Search name, address, notes, email or phone"),
   place: schema.string("A city key or a country code (PK, GB, US)"),
   type: schema.string("A category, such as clothing_store"),
@@ -49,23 +53,23 @@ const listInput = schema.object({
   limit: schema.limit(50),
 })
 
-async function listFound(input: Record<string, unknown>, fallback: string) {
+async function listFound(user: CurrentUser, input: Record<string, unknown>, fallback: string) {
   const v = z.object({ status: z.string().optional(), page: z.number().int().min(1).default(1), limit: limit(50, 20) }).passthrough().parse(input)
   const tab = isTab(v.status) ? v.status : fallback
   if (!isTab(tab)) throw new ToolError("Unknown status.")
   const filters = readFilters((key) => (FILTER_KEYS as readonly string[]).includes(key) ? input[key] : undefined)
-  const where = listWhere(tab, filters)
+  const where = listWhere(tab, filters, user.id)
   const [total, rows] = await Promise.all([
     db.scoutLead.count({ where }),
     db.scoutLead.findMany({
       where, orderBy: orderOf(readSort(input.sort, input.dir)), skip: (v.page - 1) * v.limit, take: v.limit,
-      select: { id: true, kind: true, name: true, category: true, area: true, country: true, stage: true, shownScore: true, myScore: true, verdict: true, score: true, problem: true, subject: true, body: true, rejectReason: true, sentAt: true, foundAt: true },
+      select: { id: true, kind: true, name: true, category: true, area: true, country: true, stage: true, shownScore: true, myScore: true, verdict: true, score: true, problem: true, subject: true, body: true, rejectReason: true, sentAt: true, foundAt: true, ownerId: true, owner: { select: { name: true } } },
     }),
   ])
   return {
     guide: REVIEW_GUIDE, status: tab, total, page: v.page,
-    leads: rows.map(({ stage, area, country, ...r }) => ({
-      ...r, status: statusOf({ stage }), place: area ? AREAS[area as AreaKey]?.label ?? area : COUNTRIES[country ?? ""] ?? country,
+    leads: rows.map(({ stage, area, country, ownerId, owner, ...r }) => ({
+      ...r, owner: ownerId === user.id ? "you" : owner?.name ?? "unassigned", status: statusOf({ stage }), place: area ? AREAS[area as AreaKey]?.label ?? area : COUNTRIES[country ?? ""] ?? country,
     })),
   }
 }
@@ -77,14 +81,14 @@ export const leadFinderTools: Tool[] = [
     description: `Lead finder: found leads by status, with the same filters and order as the page, plus the guide for judging them. Statuses: ${statusList}. New leads are waiting to be judged: read the guide, then read_found_lead and save_found_lead_assessment (or judge_found_lead to have the CRM's own AI do it).`,
     access: { module: "leads", level: "READ" },
     inputSchema: listInput,
-    run: (_user, input) => listFound(input, "all"),
+    run: (user, input) => listFound(user, input, "all"),
   },
   {
     name: "list_judged_leads",
     description: "Lead finder: the same as list_found_leads, starting from the To review tab.",
     access: { module: "leads", level: "READ" },
     inputSchema: listInput,
-    run: (_user, input) => listFound(input, "review"),
+    run: (user, input) => listFound(user, input, "review"),
   },
   {
     name: "read_found_lead",
@@ -205,6 +209,7 @@ export const leadFinderTools: Tool[] = [
     }, ["foundLeadId", "verdict", "need", "fit", "proof", "problem", "service", "evidence"]),
     run: async (user, input) => {
       const { foundLeadId, ...assessment } = assessmentSchema.extend({ foundLeadId: id }).parse(input)
+      await mustWork(user, foundLeadId)
       const result = await saveAssessment(foundLeadId, assessment)
       if ("problems" in result) return refuse(result.problems)
       await logEvent({ actor: userActor(user), action: "lead_finder.assess", entity: { type: "scout_lead", id: foundLeadId }, metadata: { verdict: assessment.verdict, score: result.score } })
@@ -218,6 +223,7 @@ export const leadFinderTools: Tool[] = [
     inputSchema: schema.object({ foundLeadId: schema.string(), subject: schema.string(undefined, { maxLength: 80 }), body: schema.string(undefined, { maxLength: 900 }) }, ["foundLeadId", "subject", "body"]),
     run: async (user, input) => {
       const { foundLeadId, subject, body } = z.object({ foundLeadId: id, subject: z.string(), body: z.string() }).parse(input)
+      await mustWork(user, foundLeadId)
       const problems = await saveDraft(foundLeadId, subject, body)
       if (problems.length) return refuse(problems)
       await logEvent({ actor: userActor(user), action: "lead_finder.draft", entity: { type: "scout_lead", id: foundLeadId } })
@@ -230,7 +236,9 @@ export const leadFinderTools: Tool[] = [
     access: { module: "leads", level: "WRITE" }, inputSchema: leadId,
     run: async (user, input) => {
       if (!isLeadAiConfigured()) return noAi()
-      const r = await judgeLead(z.object({ foundLeadId: id }).parse(input).foundLeadId, undefined, userActor(user))
+      const { foundLeadId } = z.object({ foundLeadId: id }).parse(input)
+      await mustWork(user, foundLeadId)
+      const r = await judgeLead(foundLeadId, undefined, userActor(user))
       return r.saved ? r : refuse([r.why])
     },
   },
@@ -240,7 +248,9 @@ export const leadFinderTools: Tool[] = [
     access: { module: "leads", level: "WRITE" }, inputSchema: leadId,
     run: async (user, input) => {
       if (!isLeadAiConfigured()) return noAi()
-      const r = await draftLead(z.object({ foundLeadId: id }).parse(input).foundLeadId, undefined, userActor(user))
+      const { foundLeadId } = z.object({ foundLeadId: id }).parse(input)
+      await mustWork(user, foundLeadId)
+      const r = await draftLead(foundLeadId, undefined, userActor(user))
       return r.saved ? r : refuse([r.why])
     },
   },
@@ -257,6 +267,7 @@ export const leadFinderTools: Tool[] = [
     inputSchema: leadId,
     run: async (user, input) => {
       const v = z.object({ foundLeadId: id, to: z.string(), subject: z.string(), body: z.string(), footer: z.string() }).parse(input)
+      await mustWork(user, v.foundLeadId)
       const lead = await getFoundLead(v.foundLeadId)
       const sender = await getSender(user.name, lead)
       if (!lead || lead.subject !== v.subject || lead.body !== v.body || emailsOf(lead)[0] !== v.to || sender.footer !== v.footer) throw new ToolError("Nothing was sent: the message, the address or the sender details changed after this was requested. Ask again.")
@@ -267,21 +278,33 @@ export const leadFinderTools: Tool[] = [
       return { sent: true, to: v.to }
     },
   },
+  simple("take_found_lead", "Lead finder: make an Unassigned lead the user's own. Refused if someone has it already.", takeLead),
+  {
+    name: "give_found_lead",
+    description: "Lead finder: hand a lead to a team member. Its owner can, and so can an Owner or Admin.",
+    access: { module: "leads", level: "WRITE" },
+    inputSchema: schema.object({ foundLeadId: schema.string(), toUserId: schema.string("The team member's user id") }, ["foundLeadId", "toUserId"]),
+    run: async (user, input) => {
+      const v = z.object({ foundLeadId: id, toUserId: id }).parse(input)
+      return done(giveLead(user, v.foundLeadId, v.toUserId))
+    },
+  },
   {
     name: "run_lead_search",
-    description: "Lead finder: start a job in the CRM. more = find, check and judge the next shops in a city; judge = judge new leads; reddit = look for posts; shops = refresh the shop list; stop = stop the running job. Leave job out to see how it's going.",
+    description: "Lead finder: the user's own search, run in the CRM. shops = find shops in a city and keep checking and judging them until the city is used up (they become the user's leads; colleagues searching the same city get different shops); judge = judge the user's new leads; reddit = look for posts; stop = stop the user's search. One search per person at a time. Leave search out to see every running search.",
     access: { module: "leads", level: "WRITE" },
-    inputSchema: schema.object({ job: schema.string(undefined, { enum: jobs }), place: schema.string("Which city, for more and shops. Karachi if left out", { enum: Object.keys(AREAS) }) }),
+    inputSchema: schema.object({ search: schema.string(undefined, { enum: searchKinds }), place: schema.string("Which city, for shops. Karachi if left out", { enum: Object.keys(AREAS) }) }),
     run: async (user, input) => {
-      const { job, place } = z.object({ job: z.enum(jobs).optional(), place: z.enum(Object.keys(AREAS) as [AreaKey]).default("karachi") }).parse(input)
-      if (job === "stop") stopJob()
-      else if (isJob(job)) {
-        if ((job === "more" || job === "judge") && !isLeadAiConfigured()) return noAi()
-        if (!startJob(job, user.name, place)) throw new ToolError("A job is already running.")
-        await logEvent({ actor: userActor(user), action: "lead_finder.job.start", metadata: { name: job, ...(job === "more" || job === "shops" ? { place } : {}) } })
+      const { search, place } = z.object({ search: z.enum(searchKinds).optional(), place: z.enum(Object.keys(AREAS) as [AreaKey]).default("karachi") }).parse(input)
+      if (search === "stop") {
+        const mine = (await activeSearches()).find((s) => s.ownerId === user.id)
+        if (!mine) throw new ToolError("You have no search running.")
+        await done(stopSearch(user, mine.id))
+      } else if (search) {
+        await done(startSearch(user, search, place))
       }
-      const now = currentJob()
-      return now ? { job: now.name, state: now.state, doing: now.doing, startedBy: now.startedBy, found: Object.values(now.counts), log: now.log.slice(-10) } : { state: "nothing has run since the CRM started" }
+      const [all, last] = await Promise.all([activeSearches(), latestSearchOf(user.id)])
+      return { running: all.map((s) => searchView(s, user.id)), yourLast: last && !all.some((s) => s.id === last.id) ? searchView(last, user.id) : null }
     },
   },
 ]
