@@ -102,23 +102,23 @@ export function LeadTable({ rows, showStatus, showOwner, canWrite, aiOn, moveTo,
   return (
     <div className="flex flex-col gap-3">
       {canWrite && picked.size > 0 && (
-        <form action={action} className="sticky top-16 z-20 flex flex-wrap items-center gap-2 rounded-xl bg-foreground px-3 py-2 text-background shadow-lg" aria-label="Actions for the ticked leads">
+        <form action={action} className="sticky top-16 z-20 flex flex-wrap items-center gap-2 rounded-xl bg-card px-3 py-2 text-card-foreground shadow-lg ring-1 ring-border" aria-label="Actions for the ticked leads">
           <input type="hidden" name="ids" value={chosen} />
           <p className="mr-1 text-sm font-medium tabular-nums">{picked.size} ticked</p>
           <Select name="to" items={moveTo} value={to} onValueChange={(value: string | null) => setTo(value)}>
-            <SelectTrigger aria-label="Move the ticked leads to" className="h-8! min-w-36 bg-background text-foreground"><SelectValue placeholder="Move to…" /></SelectTrigger>
+            <SelectTrigger aria-label="Move the ticked leads to" className="h-8! min-w-36"><SelectValue placeholder="Move to…" /></SelectTrigger>
             <SelectContent>{moveTo.map((m) => <SelectItem key={m.value} value={m.value}>{m.label}</SelectItem>)}</SelectContent>
           </Select>
-          <Button type="submit" size="sm" variant="secondary" name="do" value="move" disabled={pending || !to}>Move</Button>
+          <Button type="submit" size="sm" name="do" value="move" disabled={pending || !to}>Move</Button>
           {aiOn && <Button type="submit" size="sm" variant="secondary" name="do" value="judge" disabled={pending}><SparklesIcon data-icon="inline-start" />{pending ? "Working…" : "Judge with AI"}</Button>}
           <Button size="sm" variant="secondary" nativeButton={false} render={<a href={`${exportHref}&ids=${chosen}`} download />}><DownloadIcon data-icon="inline-start" />Export</Button>
           <Button
-            type="submit" size="sm" variant="secondary" name="do" value="delete" disabled={pending}
+            type="submit" size="sm" variant="destructive" name="do" value="delete" disabled={pending}
             onClick={(e) => { if (!confirm(`Delete ${picked.size} lead${picked.size === 1 ? "" : "s"}? A later search may find them again. To keep them away for good, use Never contact instead.`)) e.preventDefault() }}
           >
             <Trash2Icon data-icon="inline-start" />Delete
           </Button>
-          <Button type="button" size="sm" variant="ghost" className="ml-auto text-background hover:bg-background/10 hover:text-background" onClick={() => setPicked(new Set())}>
+          <Button type="button" size="sm" variant="ghost" className="ml-auto" onClick={() => setPicked(new Set())}>
             <XIcon data-icon="inline-start" />Clear
           </Button>
         </form>
