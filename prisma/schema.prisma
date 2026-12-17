@@ -1232,6 +1232,8 @@ enum ScoutStage {
   CONTACTED
   /// Never contacted within 90 days: personal details deleted, name kept so it isn't found again.
   EXPIRED
+  /// On the do-not-contact list for good.
+  NEVER
 }
 
 enum ScoutVerdict {
@@ -1287,10 +1289,26 @@ model ScoutLead {
   sentAt       DateTime?
   sentTo       String?       @db.VarChar(254)
 
+  /// People's own notes, newest last.
+  notes      String?  @db.Text
+  /// A person's score from 0 to 100. Shown and sorted by instead of the AI's `score` when set.
+  myScore    Int?
+  myReason   String?  @db.VarChar(500)
+  /// What the table shows and sorts by: myScore, or else the AI's score. Kept in step on every write.
+  shownScore Int?
+  scoredById String?  @db.VarChar(40)
+  /// The ScoutContact the email goes to. Null: the business's own-domain address first.
+  sendToId   String?  @db.VarChar(40)
+  /// Set when a person added the lead by hand.
+  addedById  String?  @db.VarChar(40)
+  updatedAt  DateTime @default(now()) @updatedAt
+
   contacts ScoutContact[]
   pages    ScoutPage[]
 
   @@index([stage, score])
+  @@index([stage, foundAt])
+  @@index([stage, shownScore])
   @@index([sentAt])
   @@map("scout_lead")
 }

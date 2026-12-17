@@ -1,10 +1,11 @@
 import "server-only"
 
+import { logEvent, systemActor } from "@/lib/audit"
 import { db } from "@/lib/db"
 import { AREAS, COUNTRIES, type AreaKey } from "@/lib/lead-finder/areas"
 import { emailDomain, nameTokens, ownDomain, ownsSite } from "@/lib/lead-finder/contact"
 import { judgeLead } from "@/lib/lead-finder/judge"
-import { addPost, addShop, waitingLeads } from "@/lib/lead-finder/leads"
+import { addPost, addShop, waitingLeads, waitingWhere } from "@/lib/lead-finder/leads"
 import { ageDays, GOOD_SCORE } from "@/lib/lead-finder/rules"
 import { webSearch, type SearchItem } from "@/lib/lead-finder/search"
 import { pullShops } from "@/lib/lead-finder/shops"
@@ -32,6 +33,7 @@ const findShops: Step = async (job) => {
     job.abort.signal.throwIfAborted()
     if ((await addShop(shop, `Overture Maps ${release}`)) === "added") add(job, "shops", "new shops")
   }
+  if (job.counts.shops.n) await logEvent({ actor: systemActor, action: "lead_finder.found", metadata: { place: label, shops: job.counts.shops.n, startedBy: job.startedBy } })
   say(job, `${shops.length} ${label} shops in the list have an email${country === "GB" ? " and are active limited companies" : " and no website"}.`)
 }
 
@@ -148,6 +150,7 @@ const searchReddit: Step = async (job) => {
     }
     await pause(2000)
   }
+  if (job.counts.posts.n) await logEvent({ actor: systemActor, action: "lead_finder.found", metadata: { network: "reddit", posts: job.counts.posts.n, startedBy: job.startedBy } })
   say(job, `${seen} results: ${old} older than ${MAX_POST_AGE} days or undated, ${adverts} adverts from other developers. Posts you already have aren't added again.`)
   if (failed === REDDIT_SEARCHES.length) throw new Error("None of the searches worked.")
 }
@@ -155,7 +158,7 @@ const searchReddit: Step = async (job) => {
 /** The only things the app can start. */
 const JOBS = {
   more: async (area: AreaKey): Promise<Step[]> => {
-    const [waiting, found] = await Promise.all([db.scoutLead.count({ where: { stage: "CHECKED", area } }), db.scoutLead.count({ where: { stage: "FOUND", area } })])
+    const [waiting, found] = await Promise.all([db.scoutLead.count({ where: { AND: [waitingWhere, { area }] } }), db.scoutLead.count({ where: { stage: "FOUND", area } })])
     return waiting >= BATCH ? [judge(true)] : [...(found ? [] : [findShops]), checkShops, judge(true)]
   },
   judge: async () => [judge(false)],

@@ -1,8 +1,8 @@
 import { FREEMAIL } from "./contact.ts"
 import { WORK } from "./prompt.ts"
 
-/** Leads scoring below this go to Skipped even when the AI would contact them. */
-export const GOOD_SCORE = 50
+/** Leads scoring below this go to Not a fit even when the AI would contact them. */
+export { GOOD_SCORE } from "./status.ts"
 
 export type Evidence = { page_id: number; quote: string }
 
