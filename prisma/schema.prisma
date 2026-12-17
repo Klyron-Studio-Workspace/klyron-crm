@@ -53,35 +53,37 @@ model User {
   sessions    Session[]
   resetTokens PasswordResetToken[]
 
-  leadsOwned        Lead[]              @relation("LeadOwner")
-  leadsCreated      Lead[]              @relation("LeadCreator")
-  leadNotes         LeadNote[]
-  remindersAssigned Reminder[]          @relation("ReminderAssignee")
-  remindersCreated  Reminder[]          @relation("ReminderCreator")
-  clientsOwned      Client[]            @relation("ClientOwner")
-  projectsOwned     Project[]           @relation("ProjectOwner")
-  projectMembership ProjectMember[]
-  tasksAssigned     Task[]              @relation("TaskAssignee")
-  tasksCreated      Task[]              @relation("TaskCreator")
-  channelMembership ChannelMember[]
-  messages          Message[]
-  filesUploaded     StoredFile[]
-  notifications     Notification[]
-  channelsCreated   Channel[]           @relation("ChannelCreator")
-  proposalsCreated  Proposal[]
-  invoicesCreated   Invoice[]
-  paymentsRecorded  Payment[]
-  expensesCreated   Expense[]
-  callsStarted      Call[]              @relation("CallStarter")
-  callsJoined       CallParticipant[]
-  transcriptLines   TranscriptSegment[]
-  whiteboardsCreated Whiteboard[]          @relation("WhiteboardCreator")
-  whiteboardVersions WhiteboardVersion[]   @relation("WhiteboardVersionCreator")
+  leadsOwned            Lead[]              @relation("LeadOwner")
+  leadsCreated          Lead[]              @relation("LeadCreator")
+  leadNotes             LeadNote[]
+  remindersAssigned     Reminder[]          @relation("ReminderAssignee")
+  remindersCreated      Reminder[]          @relation("ReminderCreator")
+  clientsOwned          Client[]            @relation("ClientOwner")
+  projectsOwned         Project[]           @relation("ProjectOwner")
+  projectMembership     ProjectMember[]
+  tasksAssigned         Task[]              @relation("TaskAssignee")
+  tasksCreated          Task[]              @relation("TaskCreator")
+  channelMembership     ChannelMember[]
+  messages              Message[]
+  filesUploaded         StoredFile[]
+  notifications         Notification[]
+  channelsCreated       Channel[]           @relation("ChannelCreator")
+  proposalsCreated      Proposal[]
+  invoicesCreated       Invoice[]
+  paymentsRecorded      Payment[]
+  expensesCreated       Expense[]
+  callsStarted          Call[]              @relation("CallStarter")
+  foundLeads            ScoutLead[]         @relation("ScoutLeadOwner")
+  leadSearches          ScoutSearch[]
+  callsJoined           CallParticipant[]
+  transcriptLines       TranscriptSegment[]
+  whiteboardsCreated    Whiteboard[]        @relation("WhiteboardCreator")
+  whiteboardVersions    WhiteboardVersion[] @relation("WhiteboardVersionCreator")
   whiteboardMemberships WhiteboardMember[]
-  whiteboardComments WhiteboardComment[]
-  aiConversations    AiConversation[]
-  mcpRequests        McpRequest[]
-  mailbox           Mailbox?
+  whiteboardComments    WhiteboardComment[]
+  aiConversations       AiConversation[]
+  mcpRequests           McpRequest[]
+  mailbox               Mailbox?
 
   @@index([role, status])
   @@index([clientId])
@@ -183,37 +185,37 @@ model Event {
 
 /// Single row (id = "org").
 model OrgSettings {
-  id                     String   @id @default("org")
-  name                   String   @default("Klyron Studio") @db.VarChar(120)
-  website                String?  @db.VarChar(255)
-  billingEmail           String?  @db.VarChar(254)
-  defaultCurrency        String   @default("USD") @db.Char(3)
+  id                     String    @id @default("org")
+  name                   String    @default("Klyron Studio") @db.VarChar(120)
+  website                String?   @db.VarChar(255)
+  billingEmail           String?   @db.VarChar(254)
+  defaultCurrency        String    @default("USD") @db.Char(3)
   /// When on, Members only see leads and projects assigned to them.
-  membersSeeAssignedOnly Boolean  @default(false)
+  membersSeeAssignedOnly Boolean   @default(false)
   /// Billing (Phase 4): shown on proposals and invoices.
-  address                String?  @db.Text
-  paymentInstructions    String?  @db.Text
-  defaultTaxRate         Decimal  @default(0) @db.Decimal(5, 2)
-  paymentTermsDays       Int      @default(14)
-  invoicePrefix          String   @default("INV") @db.VarChar(10)
-  proposalPrefix         String   @default("PRO") @db.VarChar(10)
-  invoiceSeq             Int      @default(0)
-  proposalSeq            Int      @default(0)
+  address                String?   @db.Text
+  paymentInstructions    String?   @db.Text
+  defaultTaxRate         Decimal   @default(0) @db.Decimal(5, 2)
+  paymentTermsDays       Int       @default(14)
+  invoicePrefix          String    @default("INV") @db.VarChar(10)
+  proposalPrefix         String    @default("PRO") @db.VarChar(10)
+  invoiceSeq             Int       @default(0)
+  proposalSeq            Int       @default(0)
   /// Email clients about overdue invoices (weekly, up to 3 times).
-  autoPaymentReminders   Boolean  @default(true)
+  autoPaymentReminders   Boolean   @default(true)
   /// SHA-256 only; the MCP bearer token is shown once when generated.
-  mcpTokenHash           String?  @db.Char(64)
+  mcpTokenHash           String?   @db.Char(64)
   mcpTokenCreatedAt      DateTime?
   /// SVG path data drawn in Settings → Billing. Printed on invoices and proposals.
-  signatureSvg           String?  @db.Text
+  signatureSvg           String?   @db.Text
   /// Lead finder: the address outreach emails come from and replies go to. Null = MAIL_FROM.
-  outreachFrom           String?  @db.VarChar(254)
+  outreachFrom           String?   @db.VarChar(254)
   /// Public key for the website contact form (/api/forms/lead). Null = form off.
   /// Not a secret: it sits in the website's HTML. Rotating it cuts off old copies.
-  leadFormKey            String?  @unique @db.VarChar(32)
+  leadFormKey            String?   @unique @db.VarChar(32)
   /// Lets the AI read linked WhatsApp messages (lead insights, chat summaries, reply drafts).
-  whatsappAiContext      Boolean  @default(false)
-  updatedAt              DateTime @updatedAt
+  whatsappAiContext      Boolean   @default(false)
+  updatedAt              DateTime  @updatedAt
 
   @@map("org_settings")
 }
@@ -301,11 +303,11 @@ model Lead {
   createdAt   DateTime      @default(now())
   updatedAt   DateTime      @updatedAt
 
-  services  LeadService[]
-  notes     LeadNote[]
-  reminders Reminder[]
-  client    Client?
-  proposals Proposal[]
+  services     LeadService[]
+  notes        LeadNote[]
+  reminders    Reminder[]
+  client       Client?
+  proposals    Proposal[]
   emailThreads EmailThread[]
 
   @@index([stageId, position])
@@ -386,13 +388,13 @@ model Client {
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
 
-  accounts  User[]       @relation("ClientAccounts")
-  projects  Project[]
-  channel   Channel?
-  files     StoredFile[]
-  proposals Proposal[]
-  invoices  Invoice[]
-  expenses  Expense[]
+  accounts     User[]        @relation("ClientAccounts")
+  projects     Project[]
+  channel      Channel?
+  files        StoredFile[]
+  proposals    Proposal[]
+  invoices     Invoice[]
+  expenses     Expense[]
   emailThreads EmailThread[]
 
   @@index([name])
@@ -940,16 +942,16 @@ model TranscriptSegment {
 // ─── Whiteboards (Phase 8) ────────────────────────────────────────────────
 
 model Whiteboard {
-  id          String   @id @default(cuid())
-  name        String   @db.VarChar(120)
+  id           String    @id @default(cuid())
+  name         String    @db.VarChar(120)
   /// Versioned canvas document: { version, nodes }.
-  content     Json
-  createdById String?
-  createdBy   User?    @relation("WhiteboardCreator", fields: [createdById], references: [id], onDelete: SetNull)
-  createdAt   DateTime @default(now())
-  updatedAt   DateTime @updatedAt
-  revision    Int      @default(0)
-  favorite    Boolean  @default(false)
+  content      Json
+  createdById  String?
+  createdBy    User?     @relation("WhiteboardCreator", fields: [createdById], references: [id], onDelete: SetNull)
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+  revision     Int       @default(0)
+  favorite     Boolean   @default(false)
   lastOpenedAt DateTime?
 
   versions WhiteboardVersion[]
@@ -1048,31 +1050,31 @@ model EmailThread {
 }
 
 model Email {
-  id            String         @id @default(cuid())
-  messageId     String         @unique @db.VarChar(512)
-  threadId      String
-  thread        EmailThread    @relation(fields: [threadId], references: [id], onDelete: Cascade)
-  mailboxId     String
-  mailbox       Mailbox        @relation(fields: [mailboxId], references: [id], onDelete: Cascade)
-  direction     EmailDirection
-  folder        EmailFolder    @default(INBOX)
-  fromAddress   String         @db.VarChar(254)
-  fromName      String?        @db.VarChar(120)
-  toAddresses   Json
-  ccAddresses   Json           @default("[]")
-  bccAddresses  Json           @default("[]")
-  subject       String         @db.VarChar(255)
-  bodyHtml      String?        @db.LongText
-  bodyText      String?        @db.LongText
-  inReplyToId   String?
-  inReplyTo     Email?         @relation("EmailReplies", fields: [inReplyToId], references: [id], onDelete: SetNull)
-  replies       Email[]        @relation("EmailReplies")
-  read          Boolean        @default(false)
-  starred       Boolean        @default(false)
-  sentAt        DateTime?
-  receivedAt    DateTime?
-  deletedAt     DateTime?
-  createdAt     DateTime       @default(now())
+  id           String         @id @default(cuid())
+  messageId    String         @unique @db.VarChar(512)
+  threadId     String
+  thread       EmailThread    @relation(fields: [threadId], references: [id], onDelete: Cascade)
+  mailboxId    String
+  mailbox      Mailbox        @relation(fields: [mailboxId], references: [id], onDelete: Cascade)
+  direction    EmailDirection
+  folder       EmailFolder    @default(INBOX)
+  fromAddress  String         @db.VarChar(254)
+  fromName     String?        @db.VarChar(120)
+  toAddresses  Json
+  ccAddresses  Json           @default("[]")
+  bccAddresses Json           @default("[]")
+  subject      String         @db.VarChar(255)
+  bodyHtml     String?        @db.LongText
+  bodyText     String?        @db.LongText
+  inReplyToId  String?
+  inReplyTo    Email?         @relation("EmailReplies", fields: [inReplyToId], references: [id], onDelete: SetNull)
+  replies      Email[]        @relation("EmailReplies")
+  read         Boolean        @default(false)
+  starred      Boolean        @default(false)
+  sentAt       DateTime?
+  receivedAt   DateTime?
+  deletedAt    DateTime?
+  createdAt    DateTime       @default(now())
 
   attachments EmailAttachment[]
 
@@ -1303,9 +1305,18 @@ model ScoutLead {
   addedById  String?  @db.VarChar(40)
   updatedAt  DateTime @default(now()) @updatedAt
 
+  /// Who works this lead. Null: Unassigned, anyone may take it (lib/lead-finder/owners.ts).
+  ownerId   String?
+  owner     User?   @relation("ScoutLeadOwner", fields: [ownerId], references: [id], onDelete: SetNull)
+  /// The ScoutSearch checking this shop right now, so two searches never take the same one.
+  claimedBy String? @db.VarChar(30)
+
   contacts ScoutContact[]
   pages    ScoutPage[]
 
+  @@index([ownerId, stage])
+  @@index([claimedBy])
+  @@index([area, stage, claimedBy])
   @@index([stage, score])
   @@index([stage, foundAt])
   @@index([stage, shownScore])
@@ -1366,4 +1377,45 @@ model ScoutBlock {
 
   @@id([kind, value])
   @@map("scout_block")
+}
+
+enum ScoutSearchKind {
+  SHOPS
+  REDDIT
+  JUDGE
+}
+
+enum ScoutSearchState {
+  RUNNING
+  PAUSED
+  DONE
+  STOPPED
+  FAILED
+}
+
+/// One person's lead finder search (lib/lead-finder/searches.ts). At most one RUNNING or PAUSED per person.
+model ScoutSearch {
+  id        String           @id @default(cuid())
+  ownerId   String
+  owner     User             @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  kind      ScoutSearchKind
+  /// City key, for SHOPS.
+  area      String?          @db.VarChar(20)
+  state     ScoutSearchState @default(RUNNING)
+  /// One line: what it's doing now.
+  doing     String           @default("Starting") @db.VarChar(255)
+  /// { key: { label, n } }
+  counts    Json
+  /// The last 200 lines.
+  log       Json
+  /// Web search failures in a row.
+  failures  Int              @default(0)
+  /// When a PAUSED search tries again.
+  retryAt   DateTime?
+  startedAt DateTime         @default(now())
+  endedAt   DateTime?
+
+  @@index([ownerId, state])
+  @@index([state, retryAt])
+  @@map("scout_search")
 }
