@@ -10,9 +10,11 @@ import { can, requireTeamUser, type CurrentUser } from "@/lib/auth/dal"
 import { db } from "@/lib/db"
 import { isLeadAiConfigured } from "@/lib/leads/ai"
 import { isArea } from "@/lib/lead-finder/areas"
-import { readFilters } from "@/lib/lead-finder/filters"
 import { isJob, startJob, stopJob } from "@/lib/lead-finder/jobs"
-import { addPost, approve, getSender, markContacted, neverContact, reject, sendFoundLead, undo } from "@/lib/lead-finder/leads"
+import { draftLead, judgeLead } from "@/lib/lead-finder/judge"
+import { getSender, sendFoundLead } from "@/lib/lead-finder/leads"
+import { addLead, addNote, bulk, deleteLead, moveLead, NETWORKS, saveMessage, setContacts, setMyScore, undoDecision, updateDetails, type DetailFields, type Network } from "@/lib/lead-finder/manage"
+import { isStatus, parseScore, STATUSES, statusOf } from "@/lib/lead-finder/status"
 
 const PAGE = "/productivity/lead-finder"
 
@@ -24,35 +26,128 @@ async function requireFinder() {
 
 // Browsers send textareas with \r\n, which would double the line breaks in the email.
 const text = (f: FormData, key: string) => String(f.get(key) ?? "").replace(/\r\n?/g, "\n").trim()
-const log = (user: CurrentUser, action: string, id?: string, metadata?: Record<string, string>) =>
-  logEvent({ actor: userActor(user), action: `lead_finder.${action}`, entity: id ? { type: "scout_lead", id } : undefined, metadata })
+const log = (user: CurrentUser, action: string, metadata?: Record<string, string>) => logEvent({ actor: userActor(user), action: `lead_finder.${action}`, metadata })
 
-/** Stay on the same list and move to the next lead. The page falls back to the first one. */
-const onward = (f: FormData, view: string, did: string, id: string): never =>
-  redirect(`${PAGE}?${new URLSearchParams({ view: text(f, "f_view") === "all" ? "all" : view, ...readFilters((key) => f.get(`f_${key}`)), lead: text(f, "next"), did, was: id })}`)
-
-export async function decideFoundLead(_: FormState, f: FormData): Promise<FormState> {
-  const user = await requireFinder()
-  const id = text(f, "id")
-  const what = text(f, "do")
-  const reason = text(f, "reason")
-  let problems: string[]
-  if (what === "approve") problems = await approve(id, text(f, "subject"), text(f, "body"))
-  else if (what === "never") problems = await neverContact(id)
-  else if (what === "reject") problems = reason ? await reject(id, reason) : ["Pick a reason first, so you can see later why you said no."]
-  else if (what === "sent") problems = await markContacted(id)
-  else throw new Error("Unknown button")
+/** Every action answers the same way: a short message for the toast, or the problems. */
+function answer(problems: string[], message: string): FormState {
   if (problems.length) return { error: problems.join(" ") }
-  await log(user, what, id, reason && what === "reject" ? { reason } : undefined)
-  return onward(f, text(f, "view"), what, id)
+  revalidatePath(PAGE)
+  return { ok: true, message }
 }
 
-export async function undoFoundLead(f: FormData) {
+/** A page address inside the lead finder, from the form. Anything else falls back to the page itself. */
+const backTo = (f: FormData) => {
+  const back = text(f, "back")
+  return back.startsWith(`${PAGE}?`) || back === PAGE ? back : PAGE
+}
+const withLead = (back: string, id: string, tab?: string) => {
+  const url = new URL(back, "http://x")
+  url.searchParams.set("lead", id)
+  if (tab) url.searchParams.set("tab", tab)
+  return `${url.pathname}?${url.searchParams}`
+}
+
+// ─── Adding ─────────────────────────────────────────────────────────────────
+
+export async function addLeadAction(_: FormState, f: FormData): Promise<FormState> {
+  const user = await requireFinder()
+  const kind = text(f, "kind") === "POST" ? "POST" : "SHOP"
+  const values = Object.fromEntries(["name", "category", "email", "phone", "website", "address", "place", "countryCode", "network", "url", "author", "text", "postedAt"].map((k) => [k, text(f, k)]))
+  const network = (NETWORKS as readonly string[]).includes(values.network) ? (values.network as Network) : "other"
+  const result = await addLead(user, kind === "POST"
+    ? { kind, network, url: values.url, author: values.author, text: values.text, postedAt: values.postedAt }
+    : { kind, name: values.name, category: values.category, email: values.email, phone: values.phone, website: values.website, address: values.address, place: values.place === "other" ? values.countryCode : values.place })
+  if ("problems" in result) return { error: result.problems.join(" "), values: { ...values, kind } }
+  if (f.get("judge") === "on" && isLeadAiConfigured()) await judgeLead(result.id, undefined, userActor(user)).catch(() => null)
+  const lead = await db.scoutLead.findUnique({ where: { id: result.id }, select: { stage: true } })
+  revalidatePath(PAGE)
+  const status = lead ? statusOf(lead) : "new"
+  redirect(withLead(PAGE, result.id, status === "expired" ? "new" : status))
+}
+
+// ─── One lead ───────────────────────────────────────────────────────────────
+
+const DETAIL_KEYS = ["name", "category", "address", "website", "url", "author", "text", "postedAt", "place"] as const
+
+export async function saveDetailsAction(_: FormState, f: FormData): Promise<FormState> {
+  const user = await requireFinder()
+  const fields: DetailFields = {}
+  for (const key of DETAIL_KEYS) if (f.has(key)) fields[key] = text(f, key)
+  return answer(await updateDetails(user, text(f, "id"), fields), "Details saved.")
+}
+
+export async function saveContactsAction(_: FormState, f: FormData): Promise<FormState> {
+  const user = await requireFinder()
+  const contacts = [
+    ...f.getAll("email").map((v) => ({ kind: "EMAIL" as const, value: String(v) })),
+    ...f.getAll("phone").map((v) => ({ kind: "PHONE" as const, value: String(v) })),
+  ]
+  return answer(await setContacts(user, text(f, "id"), contacts, text(f, "sendTo") || undefined), "Contacts saved.")
+}
+
+export async function moveLeadAction(_: FormState, f: FormData): Promise<FormState> {
+  const user = await requireFinder()
+  const to = text(f, "to")
+  if (!isStatus(to)) return { error: "Pick where to move it." }
+  return answer(await moveLead(user, text(f, "id"), to, { reason: text(f, "reason"), seenStage: text(f, "seenStage") || undefined }), `Moved to ${STATUSES[to].label}.`)
+}
+
+export async function saveScoreAction(_: FormState, f: FormData): Promise<FormState> {
+  const user = await requireFinder()
+  const score = parseScore(text(f, "score"))
+  if (score === "invalid") return { error: "The score must be a whole number from 0 to 100.", values: { score: text(f, "score"), reason: text(f, "reason") } }
+  return answer(await setMyScore(user, text(f, "id"), score, text(f, "reason")), score === null ? "Your score was removed." : "Score saved.")
+}
+
+export async function saveMessageAction(_: FormState, f: FormData): Promise<FormState> {
   const user = await requireFinder()
   const id = text(f, "id")
-  const undone = await undo(id)
-  if (undone) await log(user, "undo", id)
-  redirect(undone ? `${PAGE}?lead=${id}` : PAGE)
+  const problems = await saveMessage(user, id, text(f, "subject"), text(f, "body"))
+  if (problems.length || f.get("do") !== "approve") return answer(problems, "Message saved.")
+  return answer(await moveLead(user, id, "approved"), "Approved. It's under Approved, ready to send.")
+}
+
+export async function addNoteAction(_: FormState, f: FormData): Promise<FormState> {
+  const user = await requireFinder()
+  return answer(await addNote(user, text(f, "id"), text(f, "note")), "Note added.")
+}
+
+export async function deleteLeadAction(_: FormState, f: FormData): Promise<FormState> {
+  const user = await requireFinder()
+  const problems = await deleteLead(user, text(f, "id"))
+  if (problems.length) return { error: problems.join(" ") }
+  revalidatePath(PAGE)
+  const url = new URL(backTo(f), "http://x")
+  url.searchParams.delete("lead")
+  redirect(`${url.pathname}?${url.searchParams}`)
+}
+
+const noAi = "The AI isn't set up on this server (GROQ_API_KEY is missing)."
+const aiFailed = (error: unknown) => {
+  const why = error instanceof Error ? error.message : String(error)
+  return /tokens per day|requests per day/i.test(why) ? "Today's free AI allowance is used up. Try again in a few hours." : `The AI didn't answer: ${why.slice(0, 200)}`
+}
+
+export async function judgeOneAction(_: FormState, f: FormData): Promise<FormState> {
+  const user = await requireFinder()
+  if (!isLeadAiConfigured()) return { error: noAi }
+  try {
+    const result = await judgeLead(text(f, "id"), undefined, userActor(user))
+    return result.saved ? answer([], `AI says ${result.verdict}, ${result.score} out of 100.`) : { error: `The AI's answer didn't pass the checks, so nothing changed. ${result.why}` }
+  } catch (error) {
+    return { error: aiFailed(error) }
+  }
+}
+
+export async function draftOneAction(_: FormState, f: FormData): Promise<FormState> {
+  const user = await requireFinder()
+  if (!isLeadAiConfigured()) return { error: noAi }
+  try {
+    const result = await draftLead(text(f, "id"), undefined, userActor(user))
+    return result.saved ? answer([], "The AI wrote a message. Check it before approving.") : { error: `The AI's draft didn't pass the checks, so nothing changed. ${result.why}` }
+  } catch (error) {
+    return { error: aiFailed(error) }
+  }
 }
 
 /** Sends one approved email. The person has confirmed it in the browser. */
@@ -61,24 +156,56 @@ export async function emailFoundLead(_: FormState, f: FormData): Promise<FormSta
   const id = text(f, "id")
   const problems = await sendFoundLead(id, user.name)
   if (problems.length) return { error: problems.join(" ") }
-  await log(user, "email", id)
-  return onward(f, "approved", "emailed", id)
+  await logEvent({ actor: userActor(user), action: "lead_finder.email", entity: { type: "scout_lead", id } })
+  return answer([], "Sent. It's under Sent now.")
 }
 
-const networks = ["facebook", "instagram", "linkedin", "x", "reddit", "other"] as const
-const postSchema = z.object({ network: z.enum(networks), url: z.url({ protocol: /^https?$/ }), text: z.string().min(20), postedAt: z.union([z.literal(""), z.iso.date()]) })
-
-export async function pasteFoundPost(_: FormState, f: FormData): Promise<FormState> {
+export async function undoFoundLead(f: FormData) {
   const user = await requireFinder()
-  const values = { network: text(f, "network"), url: text(f, "url"), author: text(f, "author"), text: text(f, "text"), postedAt: text(f, "postedAt") }
-  const parsed = postSchema.safeParse(values)
-  if (!parsed.success) return { error: "Add the full link, starting with https://, and the post's text (at least 20 characters).", values }
-  const { network, url, text: body, postedAt } = parsed.data
-  const added = await addPost({ network, url, author: values.author || null, title: body.split("\n")[0].slice(0, 90), text: body, postedAt: postedAt ? new Date(postedAt) : null, source: `Pasted by ${user.name}` })
-  if (!added) return { error: "You already have this post, or its author asked not to be contacted.", values }
-  await log(user, "post.add")
-  redirect(`${PAGE}?view=waiting`)
+  const id = text(f, "id")
+  await undoDecision(user, id)
+  revalidatePath(PAGE)
+  redirect(withLead(backTo(f), id))
 }
+
+// ─── Many leads ─────────────────────────────────────────────────────────────
+
+const plural = (n: number) => `${n} lead${n === 1 ? "" : "s"}`
+
+export async function bulkAction(_: FormState, f: FormData): Promise<FormState> {
+  const user = await requireFinder()
+  const ids = text(f, "ids").split(",").map((s) => s.trim()).filter(Boolean).slice(0, 200)
+  if (!ids.length) return { error: "Tick some leads first." }
+  const what = text(f, "do")
+  let result: Awaited<ReturnType<typeof bulk>>
+  let verb: string
+  if (what === "move") {
+    const to = text(f, "to")
+    if (!isStatus(to) || to === "never") return { error: "Pick where to move them." }
+    result = await bulk(ids, (id) => moveLead(user, id, to, { reason: text(f, "reason") }))
+    verb = `Moved ${plural(result.done)} to ${STATUSES[to].label}`
+  } else if (what === "delete") {
+    result = await bulk(ids, (id) => deleteLead(user, id))
+    verb = `Deleted ${plural(result.done)}`
+  } else if (what === "judge") {
+    if (!isLeadAiConfigured()) return { error: noAi }
+    if (ids.length > 20) return { error: "Judge at most 20 at a time, so the free AI allowance lasts. Use Find leads for bigger batches." }
+    result = await bulk(ids, async (id) => {
+      try {
+        const r = await judgeLead(id, undefined, userActor(user))
+        return r.saved ? [] : ["The AI's answer didn't pass the checks"]
+      } catch (error) {
+        return [aiFailed(error)]
+      }
+    })
+    verb = `Judged ${plural(result.done)}`
+  } else return { error: "Unknown action." }
+  revalidatePath(PAGE)
+  const failed = result.failed.map((x) => `${x.count} couldn't: ${x.reason.replace(/\.$/, "")}`).join(". ")
+  return result.done ? { ok: true, message: `${verb}.${failed ? ` ${failed}.` : ""}` } : { error: failed || "Nothing changed." }
+}
+
+// ─── Jobs and settings ──────────────────────────────────────────────────────
 
 export async function runFinderJob(f: FormData) {
   const user = await requireFinder()
@@ -86,9 +213,9 @@ export async function runFinderJob(f: FormData) {
   const place = f.get("place")
   const area = isArea(place) ? place : "karachi"
   if (name === "stop") stopJob()
-  else if (isJob(name) && (name === "reddit" || name === "shops" || isLeadAiConfigured()) && startJob(name, user.name, area)) await log(user, "job.start", undefined, { name, ...(place ? { place: area } : {}) })
+  else if (isJob(name) && (name === "reddit" || name === "shops" || isLeadAiConfigured()) && startJob(name, user.name, area)) await log(user, "job.start", { name, ...(place ? { place: area } : {}) })
   revalidatePath(PAGE)
-  redirect(`${PAGE}?view=get`)
+  redirect(backTo(f))
 }
 
 export async function saveFinderSender(_: FormState, f: FormData): Promise<FormState> {

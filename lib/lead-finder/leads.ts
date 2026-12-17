@@ -17,6 +17,9 @@ export type FullLead = ScoutLead & { contacts: ScoutContact[]; pages: ScoutPage[
 export const DAILY_LIMIT = 10
 const DAY_MS = 864e5
 
+/** Emails the CRM sent for the whole team in the last 24 hours. */
+export const sentInLastDay = () => db.scoutLead.count({ where: { sentAt: { gte: new Date(Date.now() - DAY_MS) } } })
+
 export const sourceKey = (value: string) => createHash("sha256").update(value).digest("hex")
 
 export const getFoundLead = (id: string): Promise<FullLead | null> =>

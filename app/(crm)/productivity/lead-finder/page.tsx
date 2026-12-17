@@ -4,121 +4,155 @@ import { InboxIcon } from "lucide-react"
 
 import { EmptyState } from "@/components/crm/empty-state"
 import { PageHeader } from "@/components/layout/page-header"
-import { FoundLeadDetail } from "@/components/lead-finder/detail"
-import { UndoForm } from "@/components/lead-finder/forms"
-import { GetLeads, PastePost, SenderDetails } from "@/components/lead-finder/tools"
+import { AddLeadDialog, FindLeadsDialog } from "@/components/lead-finder/dialogs"
+import { FinderFilters } from "@/components/lead-finder/filters"
+import { LeadPanel } from "@/components/lead-finder/lead-panel"
+import { LeadTable, type TableRowData } from "@/components/lead-finder/lead-table"
+import { FindLeadsTools, JobBar, SenderDetails } from "@/components/lead-finder/tools"
 import { Button } from "@/components/ui/button"
 import { can, requirePermission } from "@/lib/auth/dal"
 import { db } from "@/lib/db"
-import { FinderFilters } from "@/components/lead-finder/filters"
-import { filterWhere, listOf, listOrder, listWhere, readFilters, statusOf, views } from "@/lib/lead-finder/filters"
+import { formatShortDate } from "@/lib/format"
+import { AREAS, areaItems, COUNTRIES, type AreaKey } from "@/lib/lead-finder/areas"
+import { FREEMAIL } from "@/lib/lead-finder/contact"
+import { filterWhere, isTab, listWhere, orderOf, PAGE_SIZE, readFilters, readSort, type Tab } from "@/lib/lead-finder/filters"
 import { currentJob } from "@/lib/lead-finder/jobs"
-import { getFoundLead } from "@/lib/lead-finder/leads"
+import { DAILY_LIMIT, getFoundLead, sentInLastDay } from "@/lib/lead-finder/leads"
+import { STATUS_KEYS, STATUSES, statusOf } from "@/lib/lead-finder/status"
+import { isLeadAiConfigured } from "@/lib/leads/ai"
 import { cn } from "@/lib/utils"
 
 export const metadata: Metadata = { title: "Lead finder" }
 
 const PAGE = "/productivity/lead-finder"
-
-const tools = { get: "Get leads", paste: "Paste a post", sender: "Sender details" } as const
-const did: Record<string, string> = { approve: "approved", reject: "rejected", sent: "marked as sent", emailed: "emailed", never: "won't be contacted again" }
+const TABS: Tab[] = ["all", ...STATUS_KEYS]
+const tabLabel = (tab: Tab) => (tab === "all" ? "All" : STATUSES[tab].label)
 
 export default async function LeadFinderPage({ searchParams }: PageProps<"/productivity/lead-finder">) {
   const user = await requirePermission("leads", "READ")
   const canWrite = await can(user, "leads", "WRITE")
+  const aiOn = isLeadAiConfigured()
   const sp = await searchParams
   const one = (key: string) => (Array.isArray(sp[key]) ? sp[key][0] : sp[key])
-  const asked = one("view") ?? ""
-  const leadId = one("lead")
   const filters = readFilters(one)
-  const href = (query: Record<string, string>) => `${PAGE}?${new URLSearchParams({ ...query, ...filters })}`
-  const tool = canWrite && Object.hasOwn(tools, asked) ? (asked as keyof typeof tools) : null
+  const sort = readSort(one("sort"), one("dir"))
+  const leadId = one("lead")
+  const lead = leadId ? await getFoundLead(leadId) : null
 
-  const names = Object.keys(views)
-  const counts = Object.fromEntries(await Promise.all(names.map(async (name) => [name, await db.scoutLead.count({ where: listWhere(name, filters) })] as const)))
+  // A link with only a lead opens the tab that lead is in now.
+  const asked = one("tab")
+  const leadStatus = lead ? statusOf(lead) : null
+  const tab: Tab = isTab(asked) ? asked : leadStatus && leadStatus !== "expired" ? leadStatus : "review"
+  const keep = { tab, ...filters, ...(one("sort") ? { sort: sort.key, dir: sort.dir } : {}) }
+  const href = (extra: Record<string, string>) => `${PAGE}?${new URLSearchParams({ ...keep, ...extra })}`
 
-  // A link with only a lead opens whichever list that lead is in now.
-  let view = names.includes(asked) ? asked : "review"
-  if (!asked && leadId) {
-    for (const name of names) if (name !== "all" && await db.scoutLead.count({ where: { AND: [{ id: leadId }, views[name].where] } })) view = name
-  }
-  const rows = tool
-    ? []
-    : await db.scoutLead.findMany({ where: listWhere(view, filters), orderBy: listOrder, take: 200, select: { id: true, kind: true, name: true, category: true, score: true, stage: true, verdict: true } })
-  const index = Math.max(rows.findIndex((r) => r.id === leadId), 0)
-  const chosen = rows[index] ? await getFoundLead(rows[index].id) : null
+  const [counts, sentToday] = await Promise.all([
+    Promise.all(TABS.map((t) => db.scoutLead.count({ where: listWhere(t, filters) }))).then((n) => Object.fromEntries(TABS.map((t, i) => [t, n[i]])) as Record<Tab, number>),
+    sentInLastDay(),
+  ])
+  const pages = Math.max(1, Math.ceil(counts[tab] / PAGE_SIZE))
+  const page = Math.min(Math.max(1, Number.parseInt(one("page") ?? "1", 10) || 1), pages)
+  const found = await db.scoutLead.findMany({
+    where: listWhere(tab, filters), orderBy: orderOf(sort), skip: (page - 1) * PAGE_SIZE, take: PAGE_SIZE,
+    select: { id: true, kind: true, name: true, category: true, area: true, country: true, stage: true, shownScore: true, myScore: true, verdict: true, foundAt: true, author: true, sendToId: true, contacts: { where: { kind: "EMAIL" }, select: { id: true, value: true } } },
+  })
+  const rows: TableRowData[] = found.map((r) => {
+    const status = statusOf(r)
+    const email = r.contacts.find((c) => c.id === r.sendToId) ?? r.contacts.find((c) => !FREEMAIL.has(c.value.split("@")[1])) ?? r.contacts[0]
+    return {
+      id: r.id, name: r.name, mine: r.myScore !== null, score: r.shownScore,
+      type: r.kind === "POST" ? `${r.category} post${r.author ? ` by ${r.author}` : ""}` : r.category.replaceAll("_", " "),
+      place: r.area ? AREAS[r.area as AreaKey]?.label ?? r.area : COUNTRIES[r.country ?? ""] ?? r.country ?? "",
+      email: email?.value ?? null, ai: r.verdict ? (r.verdict.toLowerCase() as TableRowData["ai"]) : null,
+      status: status === "expired" ? "Expired" : STATUSES[status].label, found: formatShortDate(r.foundAt),
+    }
+  })
 
-  const was = one("was")
-  const done = did[one("did") ?? ""]
-  const changed = !tool && done && was ? await db.scoutLead.findUnique({ where: { id: was }, select: { id: true, name: true } }) : null
-  const types = tool ? [] : (await db.scoutLead.groupBy({ by: ["category"], where: { stage: { not: "EXPIRED" } }, orderBy: { category: "asc" } })).map((t) => t.category)
+  const types = (await db.scoutLead.groupBy({ by: ["category"], where: { stage: { not: "EXPIRED" } }, orderBy: { category: "asc" } })).map((t) => t.category)
   const filtered = Object.keys(filterWhere(filters)).length > 0
   const running = currentJob()?.state === "running"
+  const places = [...areaItems, ...Object.entries(COUNTRIES).map(([value, label]) => ({ value, label: `${label} (another city)` }))]
+
+  // ‹ › in the panel walk through this page of the table.
+  const at = lead ? rows.findIndex((r) => r.id === lead.id) : -1
+  const stepTo = (i: number) => (at >= 0 && rows[i] ? href({ ...(page > 1 ? { page: String(page) } : {}), lead: rows[i].id }) : null)
+  const back = href(page > 1 ? { page: String(page) } : {})
+
+  // The whole team's to-do list, in one line.
+  const left = Math.max(0, DAILY_LIMIT - sentToday)
+  const allCounts = filtered ? null : counts
+  const todo = [
+    allCounts && allCounts.review > 0 && { tab: "review", text: `${allCounts.review} to review` },
+    allCounts && allCounts.approved > 0 && { tab: "approved", text: `${allCounts.approved} approved, ready to send (${left} of ${DAILY_LIMIT} emails left today)` },
+    allCounts && allCounts.new > 0 && { tab: "new", text: `${allCounts.new} new` },
+  ].filter((x): x is { tab: string; text: string } => Boolean(x))
+
+  const senderView = one("view") === "sender"
 
   return (
     <>
       <PageHeader
         title="Lead finder"
-        description="Find possible customers, check the drafts, and send the good ones."
-        actions={canWrite && Object.entries(tools).map(([key, label]) => (
-          <Button key={key} variant={key === "get" ? "default" : "secondary"} nativeButton={false} aria-current={tool === key ? "page" : undefined} render={<Link href={`${PAGE}?view=${key}`} />}>
-            {key === "get" && running ? "Getting leads…" : label}
-          </Button>
-        ))}
-      />
-      <nav aria-label="Lead lists" className="-mb-px flex gap-6 overflow-x-auto overflow-y-hidden border-b border-border [scrollbar-width:none]">
-        {names.map((name) => {
-          const active = !tool && view === name
-          return (
-            <Link
-              key={name} href={href({ view: name })} aria-current={active ? "page" : undefined}
-              className={cn("-mb-px border-b-2 py-2.5 text-sm font-medium whitespace-nowrap transition-colors", active ? "border-primary text-foreground" : "border-transparent text-muted-foreground hover:text-foreground")}
-            >
-              {views[name].label} <span className="ml-0.5 tabular-nums">{counts[name]}</span>
-            </Link>
-          )
-        })}
-      </nav>
-
-      {!tool && <FinderFilters types={types} exportHref={`${PAGE}/export?${new URLSearchParams({ view, ...filters })}`} found={counts[view]} />}
-
-      {changed && (
-        <div role="status" className="flex flex-wrap items-center gap-x-5 gap-y-1 rounded-lg border border-border bg-card px-4 py-2.5 text-sm">
-          <p className="min-w-0"><span className="font-medium">{changed.name}</span> {done}.</p>
-          {one("did") === "approve" && <Link href={href({ view: "approved", lead: changed.id })} className="font-medium text-primary-strong underline-offset-4 hover:underline">Send it now</Link>}
-          {canWrite && !["never", "emailed"].includes(one("did")!) && <UndoForm id={changed.id} label="Undo" />}
-        </div>
-      )}
-
-      {tool === "get" ? <GetLeads review={counts.review} />
-        : tool === "paste" ? <PastePost />
-        : tool === "sender" ? <SenderDetails user={user} />
-        : !chosen && filtered ? (
-          <EmptyState icon={InboxIcon} title="No leads match these filters" description={`Nothing under ${views[view].label} fits. Try another list, or clear the filters.`} />
-        ) : !chosen ? (
-          <EmptyState icon={InboxIcon} title={views[view].empty[0]} description={views[view].empty[1]} action={canWrite && <Button nativeButton={false} render={<Link href={`${PAGE}?view=get`} />}>Get leads</Button>} />
-        ) : (
-          <div className="grid items-start gap-5 lg:grid-cols-[17rem_minmax(0,1fr)]">
-            <ul className="max-h-60 divide-y divide-border overflow-y-auto rounded-xl bg-card shadow-xs ring-1 ring-border lg:sticky lg:top-20 lg:max-h-[calc(100dvh-6rem)]">
-              {rows.map((r) => (
-                <li key={r.id}>
-                  <Link
-                    href={href({ view, lead: r.id })} scroll={false} aria-current={r.id === chosen.id ? "true" : undefined}
-                    className={cn("flex items-center gap-3 px-3 py-2.5 transition-colors hover:bg-surface focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none focus-visible:ring-inset", r.id === chosen.id && "bg-primary-tint hover:bg-primary-tint")}
-                  >
-                    {r.score !== null && <span className="w-7 shrink-0 text-right font-semibold tabular-nums">{r.score}</span>}
-                    <span className="min-w-0">
-                      <span className="block truncate text-sm font-medium">{r.name}</span>
-                      <span className="block truncate text-xs text-muted-foreground first-letter:uppercase">{r.category.replaceAll("_", " ")}{r.kind === "POST" && " post"}{view === "all" && `, ${statusOf(r).toLowerCase()}`}</span>
-                    </span>
-                  </Link>
-                </li>
-              ))}
-              {counts[view] > rows.length && <li className="px-3 py-2.5 text-xs text-muted-foreground">Showing the first {rows.length} of {counts[view]}. The export has them all.</li>}
-            </ul>
-            <FoundLeadDetail key={chosen.id} lead={chosen} view={view === "all" ? listOf(chosen) : view} next={(rows[index + 1] ?? rows[index - 1])?.id ?? ""} user={user} canWrite={canWrite} />
-          </div>
+        description="Find possible customers, decide who to contact, and send the message."
+        actions={canWrite && (
+          <>
+            <Button variant="ghost" nativeButton={false} render={<Link href={`${PAGE}?view=sender`} />}>Sender details</Button>
+            <FindLeadsDialog running={running}><FindLeadsTools /></FindLeadsDialog>
+            <AddLeadDialog places={places} aiOn={aiOn} />
+          </>
         )}
+      />
+
+      <JobBar />
+
+      {senderView ? (
+        <div className="flex flex-col gap-4">
+          <Link href={PAGE} className="text-sm text-primary-strong underline-offset-4 hover:underline">← Back to leads</Link>
+          <SenderDetails user={user} />
+        </div>
+      ) : (
+        <>
+          {todo.length > 0 && (
+            <p className="text-sm">
+              <span className="font-medium">To do: </span>
+              {todo.map((t, i) => <span key={t.tab}>{i > 0 && " · "}<Link href={`${PAGE}?tab=${t.tab}`} className="text-primary-strong underline-offset-4 hover:underline">{t.text}</Link></span>)}
+            </p>
+          )}
+
+          <nav aria-label="Lead statuses" className="-mb-px flex gap-6 overflow-x-auto overflow-y-hidden border-b border-border [scrollbar-width:none]">
+            {TABS.map((t) => (
+              <Link
+                key={t} href={`${PAGE}?${new URLSearchParams({ tab: t, ...filters })}`} aria-current={tab === t ? "page" : undefined}
+                className={cn("-mb-px border-b-2 py-2.5 text-sm font-medium whitespace-nowrap transition-colors", tab === t ? "border-primary text-foreground" : "border-transparent text-muted-foreground hover:text-foreground")}
+              >
+                {tabLabel(t)} <span className="ml-0.5 tabular-nums">{counts[t]}</span>
+              </Link>
+            ))}
+          </nav>
+
+          <FinderFilters types={types} exportHref={`${PAGE}/export?${new URLSearchParams({ ...keep })}`} found={counts[tab]} />
+
+          {rows.length ? (
+            <LeadTable
+              rows={rows} showStatus={tab === "all"} canWrite={canWrite} aiOn={aiOn}
+              moveTo={STATUS_KEYS.filter((s) => s !== "never" && s !== tab).map((s) => ({ value: s, label: STATUSES[s].label }))}
+              exportHref={`${PAGE}/export?${new URLSearchParams({ ...keep })}`} page={page} pages={pages} total={counts[tab]}
+            />
+          ) : filtered ? (
+            <EmptyState icon={InboxIcon} title="No leads match these filters" description={`Nothing under ${tabLabel(tab)} fits. Try another tab, or clear the filters.`} />
+          ) : (
+            <EmptyState icon={InboxIcon} title={tab === "all" ? "No leads yet" : STATUSES[tab].empty[0]} description={tab === "all" ? "Add a lead yourself, or use Find leads." : STATUSES[tab].empty[1]} />
+          )}
+
+          {lead && leadStatus !== "expired" && (
+            <LeadPanel
+              key={lead.id} lead={lead} user={user} canWrite={canWrite} aiOn={aiOn}
+              closeHref={back} prevHref={stepTo(at - 1)} nextHref={stepTo(at + 1)} back={back}
+            />
+          )}
+        </>
+      )}
     </>
   )
 }
+

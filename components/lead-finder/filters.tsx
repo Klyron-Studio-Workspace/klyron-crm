@@ -12,6 +12,8 @@ import { FILTER_KEYS } from "@/lib/lead-finder/filter-keys"
 
 const places = [{ value: "all", label: "All places" }, ...Object.entries(COUNTRIES).map(([value, label]) => ({ value, label: `All ${label}` })), ...areaItems]
 const scores = [{ value: "all", label: "Any score" }, ...["50", "60", "70", "80"].map((value) => ({ value, label: `${value} and up` }))]
+const ais = [{ value: "all", label: "Any AI opinion" }, { value: "contact", label: "AI says contact" }, { value: "unsure", label: "AI is unsure" }, { value: "skip", label: "AI says skip" }, { value: "none", label: "Not judged by AI" }]
+const sources = [{ value: "all", label: "Any source" }, { value: "map", label: "Map search" }, { value: "reddit", label: "Reddit search" }, { value: "hand", label: "Added by hand" }]
 const pretty = (type: string) => (type[0].toUpperCase() + type.slice(1)).replaceAll("_", " ")
 
 /** Filters live in the address, so the list, its counts and the Excel file all use the same ones. */
@@ -23,13 +25,11 @@ export function FinderFilters({ types, exportHref, found }: { types: string[]; e
 
   const update = (next: Record<string, string>) => {
     const search = new URLSearchParams(params.toString())
-    for (const key of ["lead", "did", "was"]) search.delete(key)
+    for (const key of ["lead", "page"]) search.delete(key)
     for (const [key, value] of Object.entries(next)) {
       if (value && value !== "all") search.set(key, value)
       else search.delete(key)
     }
-    // Without a list in the address, the page would pick one by the open lead.
-    if (!search.has("view")) search.set("view", "review")
     router.replace(`${pathname}?${search}`, { scroll: false })
   }
   const select = (label: string, param: string, items: { value: string; label: string }[]) => (
@@ -45,6 +45,8 @@ export function FinderFilters({ types, exportHref, found }: { types: string[]; e
       {select("Place", "place", places)}
       {select("Type", "type", [{ value: "all", label: "All types" }, ...types.map((value) => ({ value, label: pretty(value) }))])}
       {select("Score", "score", scores)}
+      {select("AI says", "ai", ais)}
+      {select("Source", "source", sources)}
       {FILTER_KEYS.some((key) => params.has(key)) && (
         <Button variant="ghost" size="sm" onClick={() => { setQuery(""); update(Object.fromEntries(FILTER_KEYS.map((key) => [key, ""]))) }}>
           <XIcon data-icon="inline-start" />

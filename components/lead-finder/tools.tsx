@@ -1,104 +1,79 @@
 import Link from "next/link"
 
-import { AutoRefresh, GetMoreForm, JobButton, PastePostForm, SenderForm } from "@/components/lead-finder/forms"
-import { Button } from "@/components/ui/button"
+import { AutoRefresh, GetMoreForm, JobButton, SenderForm } from "@/components/lead-finder/forms"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { can, type CurrentUser } from "@/lib/auth/dal"
 import { db } from "@/lib/db"
 import { areaItems } from "@/lib/lead-finder/areas"
 import { BATCH, currentJob } from "@/lib/lead-finder/jobs"
-import { getSender } from "@/lib/lead-finder/leads"
+import { getSender, waitingWhere } from "@/lib/lead-finder/leads"
 import { isLeadAiConfigured } from "@/lib/leads/ai"
 import { isMailConfigured, mailFromAddress } from "@/lib/mail"
 
-const PAGE = "/productivity/lead-finder"
 const many = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`
 
-export async function GetLeads({ review }: { review: number }) {
+/** What goes inside the Find leads dialog. */
+export async function FindLeadsTools() {
   const job = currentJob()
   const running = job?.state === "running"
   const ai = isLeadAiConfigured()
   const [waiting, byArea] = await Promise.all([
-    db.scoutLead.count({ where: { stage: "CHECKED" } }),
+    db.scoutLead.count({ where: waitingWhere }),
     db.scoutLead.groupBy({ by: ["area"], where: { kind: "SHOP", stage: "FOUND" }, _count: true }),
   ])
   const unchecked = new Map(byArea.map((a) => [a.area, a._count]))
   const places = areaItems.map(({ value, label }) => ({ value, label: unchecked.has(value) ? `${label} (${unchecked.get(value)} to check)` : label }))
   const steps = [
-    { name: "judge", title: "Judge what's waiting", about: `Judges up to ${BATCH} waiting leads and writes the drafts. ${many(waiting, "lead")} waiting.`, label: "Start judging", on: ai && waiting > 0 },
-    { name: "reddit", title: "Search Reddit", about: "Looks for public posts from people who want to hire someone. No login needed.", label: "Search", on: true },
+    { name: "judge", title: "Judge all new leads with AI", about: `Judges up to ${BATCH} new leads the AI hasn't seen and writes messages for the good ones. ${many(waiting, "lead")} waiting. A few minutes.`, label: "Judge them", on: ai && waiting > 0 },
+    { name: "reddit", title: "Search Reddit for people hiring", about: "Looks for public posts from people who want a website or app built. About two minutes. No login needed.", label: "Search Reddit", on: true },
   ]
   return (
-    <div className="flex max-w-3xl flex-col gap-5">
-      {job && <JobStatus />}
-      <Card>
-        <CardContent className="flex-row flex-wrap items-center justify-between gap-4">
-          <div className="max-w-lg">
-            <CardTitle>Get more leads</CardTitle>
-            <CardDescription className="mt-1">
-              Pick a city. This finds its shops, checks {BATCH} of them for a website, then judges them and writes the drafts. It can take several minutes. You can leave this page.
-            </CardDescription>
-          </div>
-          <GetMoreForm places={places} place={job?.area ?? "karachi"} disabled={running || !ai} />
-          <p className="w-full text-xs text-muted-foreground">In the UK, only active limited companies are added, because emailing sole traders needs their consent first. Few of them lack a website, so there it also looks for sites with problems.</p>
-          {!ai && <p className="w-full text-sm text-muted-foreground">Judging needs GROQ_API_KEY on the server. Claude can also judge leads through the MCP connection.</p>}
-        </CardContent>
-      </Card>
-      <Card>
-        <CardContent className="gap-0 divide-y divide-border">
-          {steps.map((step) => (
-            <div key={step.name} className="flex flex-wrap items-center justify-between gap-4 py-4 first:pt-0">
-              <div className="max-w-lg"><h3 className="font-medium">{step.title}</h3><p className="mt-0.5 text-muted-foreground">{step.about}</p></div>
-              <JobButton name={step.name} disabled={running || !step.on}>{step.label}</JobButton>
-            </div>
-          ))}
-          <div className="flex flex-wrap items-center justify-between gap-4 pt-4">
-            <div className="max-w-lg"><h3 className="font-medium">Add a post yourself</h3><p className="mt-0.5 text-muted-foreground">For posts you spot on Facebook, Instagram, LinkedIn or X.</p></div>
-            <Button variant="secondary" nativeButton={false} render={<Link href={`${PAGE}?view=paste`} />}>Paste a post</Button>
-          </div>
-        </CardContent>
-      </Card>
-      {review > 0 && !running && <p className="text-sm"><Link href={PAGE} className="text-primary-strong underline-offset-4 hover:underline">{many(review, "lead")} ready to review</Link></p>}
+    <div className="flex flex-col gap-5">
+      {running && <p className="rounded-lg bg-primary-tint px-4 py-3">Something is already running. It shows at the top of the page, with a Stop button.</p>}
+      <div className="flex flex-col gap-3">
+        <div>
+          <h3 className="font-medium">Find shops in a city</h3>
+          <p className="mt-0.5 text-muted-foreground">Gets the city&apos;s independent shops from open map data, checks {BATCH} of them for a website, then the AI judges them. Five to fifteen minutes the first time for a city.</p>
+        </div>
+        <GetMoreForm places={places} place={job?.area ?? "karachi"} disabled={running || !ai} />
+        <p className="text-xs text-muted-foreground">In the UK, only active limited companies are added, because emailing sole traders needs their consent first.</p>
+      </div>
+      {steps.map((step) => (
+        <div key={step.name} className="flex flex-wrap items-center justify-between gap-3 border-t border-border pt-4">
+          <div className="max-w-md"><h3 className="font-medium">{step.title}</h3><p className="mt-0.5 text-muted-foreground">{step.about}</p></div>
+          <JobButton name={step.name} disabled={running || !step.on}>{step.label}</JobButton>
+        </div>
+      ))}
+      {!ai && <p className="text-muted-foreground">Finding shops and judging need the AI (GROQ_API_KEY on the server). You can still add and judge leads yourself.</p>}
     </div>
   )
 }
 
-function JobStatus() {
-  const job = currentJob()!
+/** A slim bar at the top of the page while a search or batch runs, and once after it ends. */
+export function JobBar() {
+  const job = currentJob()
+  if (!job) return null
   const running = job.state === "running"
   const title = { running: `${job.doing}…`, done: "Finished", failed: "Stopped because of a problem", stopped: "Stopped" }[job.state]
   const counts = Object.values(job.counts).map((c) => `${c.n} ${c.label}`).join(", ")
   return (
-    <Card aria-live="polite">
+    <div aria-live="polite" className="rounded-xl bg-card px-4 py-3 text-sm shadow-xs ring-1 ring-border">
       {running && <AutoRefresh />}
-      <CardContent>
-        <div className="flex flex-wrap items-start justify-between gap-4">
-          <div className="min-w-0">
-            <CardTitle>{title}</CardTitle>
-            <CardDescription className="mt-1 tabular-nums">{counts && `${counts}. `}Started by {job.startedBy}.{running && " You can keep reviewing while this runs."}</CardDescription>
-          </div>
-          {running && <JobButton name="stop">Stop</JobButton>}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="min-w-0">
+          <p className="font-medium">{title}</p>
+          <p className="text-muted-foreground tabular-nums">{counts && `${counts}. `}Started by {job.startedBy}.{running && " You can keep working."}</p>
         </div>
-        {job.log.length > 0 && (
-          <details open={job.state === "failed"}>
-            <summary className="cursor-pointer text-muted-foreground">Details</summary>
-            <pre className="mt-2 max-h-56 overflow-auto rounded-md bg-surface p-3 text-xs leading-relaxed whitespace-pre-wrap">{job.log.slice(-60).join("\n")}</pre>
-          </details>
-        )}
-      </CardContent>
-    </Card>
-  )
-}
-
-export function PastePost() {
-  return (
-    <Card className="max-w-2xl">
-      <CardHeader>
-        <CardTitle>Paste a post</CardTitle>
-        <CardDescription>Found someone on social media asking for a website or app? Add their post here to have it judged and a reply drafted.</CardDescription>
-      </CardHeader>
-      <CardContent><PastePostForm /></CardContent>
-    </Card>
+        {running && <JobButton name="stop">Stop</JobButton>}
+      </div>
+      {running && <div aria-hidden className="mt-3 h-1 overflow-hidden rounded-full bg-muted"><div className="h-full w-1/3 animate-pulse rounded-full bg-primary" /></div>}
+      {job.log.length > 0 && (
+        <details open={job.state === "failed"} className="mt-2">
+          <summary className="cursor-pointer text-muted-foreground">Details</summary>
+          <pre className="mt-2 max-h-56 overflow-auto rounded-md bg-surface p-3 text-xs leading-relaxed whitespace-pre-wrap">{job.log.slice(-60).join("\n")}</pre>
+        </details>
+      )}
+    </div>
   )
 }
 
