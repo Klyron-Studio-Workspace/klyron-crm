@@ -21,6 +21,7 @@ export type TableRowData = {
   type: string
   place: string
   email: string | null
+  phone: string | null
   score: number | null
   mine: boolean
   ai: "contact" | "unsure" | "skip" | null
@@ -133,6 +134,7 @@ export function LeadTable({ rows, showStatus, showOwner, canWrite, aiOn, moveTo,
             )}
             {sortLink("name", "Name")}
             <TableHead className="hidden md:table-cell">Place</TableHead>
+            <TableHead className="hidden sm:table-cell">Phone</TableHead>
             <TableHead className="hidden lg:table-cell">Email</TableHead>
             {sortLink("score", "Score", "text-right")}
             <TableHead className="hidden sm:table-cell">AI says</TableHead>
@@ -156,8 +158,10 @@ export function LeadTable({ rows, showStatus, showOwner, canWrite, aiOn, moveTo,
               <TableCell className="max-w-72">
                 <Link href={href({ lead: r.id })} scroll={false} className="block truncate font-medium hover:underline">{r.name}</Link>
                 <span className="block truncate text-xs text-muted-foreground">{r.type}<span className="md:hidden">{r.place && `, ${r.place}`}</span>{showStatus && <span className="sm:hidden"> · {r.status}</span>}{showOwner && <span className="sm:hidden"> · {r.owner}</span>}</span>
+                {r.phone && <a href={`tel:${r.phone.replace(/[^\d+]/g, "")}`} className="block text-xs tabular-nums sm:hidden">{r.phone}</a>}
               </TableCell>
               <TableCell className="hidden max-w-40 truncate text-muted-foreground md:table-cell">{r.place}</TableCell>
+              <TableCell className="hidden whitespace-nowrap tabular-nums sm:table-cell">{r.phone ? <a href={`tel:${r.phone.replace(/[^\d+]/g, "")}`} className="hover:underline">{r.phone}</a> : <span className="text-muted-foreground">none</span>}</TableCell>
               <TableCell className="hidden max-w-56 truncate lg:table-cell">{r.email ?? <span className="text-muted-foreground">none</span>}</TableCell>
               <TableCell className="text-right">
                 {r.score === null ? <span className="text-muted-foreground">–</span> : <span className="font-semibold">{r.score}</span>}

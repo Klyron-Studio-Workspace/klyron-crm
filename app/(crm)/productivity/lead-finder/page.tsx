@@ -54,16 +54,18 @@ export default async function LeadFinderPage({ searchParams }: PageProps<"/produ
   const page = Math.min(Math.max(1, Number.parseInt(one("page") ?? "1", 10) || 1), pages)
   const found = await db.scoutLead.findMany({
     where: listWhere(tab, filters, user.id), orderBy: orderOf(sort), skip: (page - 1) * PAGE_SIZE, take: PAGE_SIZE,
-    select: { id: true, kind: true, name: true, category: true, area: true, country: true, stage: true, shownScore: true, myScore: true, verdict: true, foundAt: true, author: true, sendToId: true, ownerId: true, owner: { select: { name: true } }, contacts: { where: { kind: "EMAIL" }, select: { id: true, value: true } } },
+    select: { id: true, kind: true, name: true, category: true, area: true, country: true, stage: true, shownScore: true, myScore: true, verdict: true, foundAt: true, author: true, sendToId: true, ownerId: true, owner: { select: { name: true } }, contacts: { select: { id: true, kind: true, value: true }, orderBy: { id: "asc" } } },
   })
   const rows: TableRowData[] = found.map((r) => {
     const status = statusOf(r)
-    const email = r.contacts.find((c) => c.id === r.sendToId) ?? r.contacts.find((c) => !FREEMAIL.has(c.value.split("@")[1])) ?? r.contacts[0]
+    const emails = r.contacts.filter((c) => c.kind === "EMAIL")
+    const email = emails.find((c) => c.id === r.sendToId) ?? emails.find((c) => !FREEMAIL.has(c.value.split("@")[1])) ?? emails[0]
+    const phone = r.contacts.find((c) => c.kind === "PHONE")
     return {
       id: r.id, name: r.name, mine: r.myScore !== null, score: r.shownScore,
       type: r.kind === "POST" ? `${r.category} post${r.author ? ` by ${r.author}` : ""}` : r.category.replaceAll("_", " "),
       place: r.area ? AREAS[r.area as AreaKey]?.label ?? r.area : COUNTRIES[r.country ?? ""] ?? r.country ?? "",
-      email: email?.value ?? null, ai: r.verdict ? (r.verdict.toLowerCase() as TableRowData["ai"]) : null,
+      email: email?.value ?? null, phone: phone?.value ?? null, ai: r.verdict ? (r.verdict.toLowerCase() as TableRowData["ai"]) : null,
       status: status === "expired" ? "Expired" : STATUSES[status].label, found: formatShortDate(r.foundAt),
       owner: r.ownerId === user.id ? "You" : r.owner?.name ?? "Unassigned",
     }
