@@ -23,14 +23,22 @@ import { cn } from "@/lib/utils"
 type Action = (state: FormState, f: FormData) => Promise<FormState>
 const Hidden = (fields: Record<string, string>) => Object.entries(fields).map(([name, value]) => <input key={name} type="hidden" name={name} value={value} />)
 
-/** An action whose answer shows as a toast. Errors also stay under the form until the next try. */
+/**
+ * An action whose answer shows as a toast. Errors also stay under the form until the next try.
+ * `submit` goes on the form's onSubmit instead of `action`, so React doesn't clear what was typed when a save fails.
+ */
 function useSaved(action: Action) {
   const toast = useToast()
   const [state, run, pending] = React.useActionState(action, undefined)
   React.useEffect(() => {
     if (state?.ok && state.message) toast.add({ type: "success", title: state.message })
   }, [state, toast])
-  return { state, run, pending }
+  const submit = (e: React.FormEvent<HTMLFormElement>) => {
+    e.preventDefault()
+    const data = new FormData(e.currentTarget, (e.nativeEvent as SubmitEvent).submitter)
+    React.startTransition(() => run(data))
+  }
+  return { state, run, submit, pending }
 }
 
 const Section = ({ title, children, aside }: { title: string; children: React.ReactNode; aside?: React.ReactNode }) => (
@@ -55,11 +63,11 @@ export function PanelShell({ title, description, closeHref, children }: { title:
 }
 
 export function StatusControl({ id, stage, current, options, locked }: { id: string; stage: string; current: string; options: { value: string; label: string }[]; locked: string | null }) {
-  const { state, run, pending } = useSaved(moveLeadAction)
+  const { state, submit, pending } = useSaved(moveLeadAction)
   const [to, setTo] = React.useState<string | null>(null)
   if (locked) return <p className="text-sm text-muted-foreground">{locked}</p>
   return (
-    <form action={run} className="flex flex-col gap-2">
+    <form onSubmit={submit} className="flex flex-col gap-2">
       <Hidden id={id} seenStage={stage} />
       <div className="flex flex-wrap items-center gap-2">
         <Select name="to" items={options} value={to} onValueChange={(value: string | null) => setTo(value)}>
@@ -82,12 +90,12 @@ export function StatusControl({ id, stage, current, options, locked }: { id: str
 type Details = { name: string; category: string; address: string; website: string; url: string; author: string; text: string; postedAt: string; place: string }
 
 export function DetailsForm({ id, isShop, details, places, canWrite }: { id: string; isShop: boolean; details: Details; places: { value: string; label: string }[]; canWrite: boolean }) {
-  const { state, run, pending } = useSaved(saveDetailsAction)
+  const { state, submit, pending } = useSaved(saveDetailsAction)
   const field = (label: string, name: keyof Details, extra: Omit<React.ComponentProps<typeof FormField>, "label" | "name"> = {}) =>
     <FormField label={label} name={name} defaultValue={details[name]} disabled={!canWrite} {...extra} />
   return (
     <Section title="Details">
-      <form action={run} className="grid gap-4 sm:grid-cols-2">
+      <form onSubmit={submit} className="grid gap-4 sm:grid-cols-2">
         <Hidden id={id} />
         {isShop ? (
           <>
@@ -115,7 +123,7 @@ export function DetailsForm({ id, isShop, details, places, canWrite }: { id: str
 }
 
 export function ContactsForm({ id, emails, phones, sendTo, canWrite }: { id: string; emails: string[]; phones: string[]; sendTo: string; canWrite: boolean }) {
-  const { state, run, pending } = useSaved(saveContactsAction)
+  const { state, submit, pending } = useSaved(saveContactsAction)
   const [list, setList] = React.useState({ emails: emails.length ? emails : [""], phones: phones.length ? phones : [""] })
   const [pick, setPick] = React.useState(sendTo || emails[0] || "")
   const row = (kind: "emails" | "phones", value: string, i: number) => (
@@ -140,7 +148,7 @@ export function ContactsForm({ id, emails, phones, sendTo, canWrite }: { id: str
   )
   return (
     <Section title="Contacts">
-      <form action={run} className="flex flex-col gap-4">
+      <form onSubmit={submit} className="flex flex-col gap-4">
         <Hidden id={id} />
         <fieldset className="flex flex-col gap-2">
           <legend className="mb-2 text-sm font-medium">Emails <span className="font-normal text-muted-foreground">(the ticked one gets the message)</span></legend>
@@ -162,12 +170,12 @@ export function ContactsForm({ id, emails, phones, sendTo, canWrite }: { id: str
 type MessageProps = { id: string; isShop: boolean; subject: string; body: string; footer: React.ReactNode; canEdit: boolean; canApprove: boolean; approveNote: string | null; children?: React.ReactNode }
 
 export function MessageForm({ id, isShop, subject, body, footer, canEdit, canApprove, approveNote, children }: MessageProps) {
-  const { state, run, pending } = useSaved(saveMessageAction)
+  const { state, submit, pending } = useSaved(saveMessageAction)
   // The panel remounts this with a new key when a saved message (or an AI draft) arrives.
   const [draft, setDraft] = React.useState({ subject, body })
   return (
     <Section title={isShop ? "Email" : "Reply to the post"} aside={children}>
-      <form action={run} className="flex flex-col gap-4">
+      <form onSubmit={submit} className="flex flex-col gap-4">
         <Hidden id={id} />
         {isShop && <FormField label="Subject" name="subject" value={draft.subject} maxLength={80} disabled={!canEdit} onChange={(e) => setDraft({ ...draft, subject: e.target.value })} />}
         <TextareaField
@@ -191,10 +199,10 @@ export function MessageForm({ id, isShop, subject, body, footer, canEdit, canApp
 }
 
 export function SendBox({ id, to, from }: { id: string; to: string; from: string }) {
-  const { state, run, pending } = useSaved(emailFoundLead)
+  const { state, submit, pending } = useSaved(emailFoundLead)
   const [asking, setAsking] = React.useState(false)
   return (
-    <form action={run} className="flex w-full flex-col items-start gap-3">
+    <form onSubmit={submit} className="flex w-full flex-col items-start gap-3">
       <Hidden id={id} />
       <p className="text-sm break-all text-muted-foreground">To <span className="text-foreground">{to}</span>, from <span className="text-foreground">{from}</span></p>
       {state?.error && <FormAlert tone="error">{state.error}</FormAlert>}
@@ -223,9 +231,9 @@ export function CopyReply({ text }: { text: string }) {
 
 /** "Mark as sent", for messages sent by hand. */
 export function MarkSent({ id, stage }: { id: string; stage: string }) {
-  const { state, run, pending } = useSaved(moveLeadAction)
+  const { state, submit, pending } = useSaved(moveLeadAction)
   return (
-    <form action={run} className="flex flex-col gap-2">
+    <form onSubmit={submit} className="flex flex-col gap-2">
       <Hidden id={id} to="sent" seenStage={stage} />
       <Button type="submit" variant="secondary" disabled={pending}>I sent it myself</Button>
       {state?.error && <FormAlert tone="error">{state.error}</FormAlert>}
@@ -234,9 +242,9 @@ export function MarkSent({ id, stage }: { id: string; stage: string }) {
 }
 
 export function ScoreForm({ id, myScore, myReason, canWrite }: { id: string; myScore: number | null; myReason: string; canWrite: boolean }) {
-  const { state, run, pending } = useSaved(saveScoreAction)
+  const { state, submit, pending } = useSaved(saveScoreAction)
   return (
-    <form action={run} className="flex flex-col gap-3">
+    <form onSubmit={submit} className="flex flex-col gap-3">
       <Hidden id={id} />
       <div className="grid gap-3 sm:grid-cols-[8rem_1fr]">
         <FormField label="Your score" name="score" type="number" min={0} max={100} step={1} inputMode="numeric" placeholder="0 to 100" defaultValue={state?.values?.score ?? myScore ?? ""} disabled={!canWrite} optional />
@@ -249,11 +257,11 @@ export function ScoreForm({ id, myScore, myReason, canWrite }: { id: string; myS
 }
 
 export function NoteForm({ id }: { id: string }) {
-  const { state, run, pending } = useSaved(addNoteAction)
+  const { state, submit, pending } = useSaved(addNoteAction)
   const form = React.useRef<HTMLFormElement>(null)
   React.useEffect(() => { if (state?.ok) form.current?.reset() }, [state])
   return (
-    <form ref={form} action={run} className="flex flex-col gap-2">
+    <form ref={form} onSubmit={submit} className="flex flex-col gap-2">
       <Hidden id={id} />
       <TextareaField label="Add a note" name="note" maxLength={2000} className="min-h-20" />
       {state?.error && <FormAlert tone="error">{state.error}</FormAlert>}
@@ -286,9 +294,9 @@ export function AiButtons({ id, canDraft }: { id: string; canDraft: boolean }) {
 }
 
 export function DeleteLead({ id, back }: { id: string; back: string }) {
-  const { state, run, pending } = useSaved(deleteLeadAction)
+  const { state, submit, pending } = useSaved(deleteLeadAction)
   return (
-    <form action={run} className="flex flex-col gap-2">
+    <form onSubmit={submit} className="flex flex-col gap-2">
       <Hidden id={id} back={back} />
       <Button
         type="submit" variant="ghost" size="sm" disabled={pending} className="self-start text-muted-foreground"

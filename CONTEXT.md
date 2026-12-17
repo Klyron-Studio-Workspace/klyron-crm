@@ -173,7 +173,7 @@ Bring Klyron AI into the rest of the CRM:
 - Stateless HTTP MCP endpoint at `POST /api/mcp`, authenticated with a bearer token generated in Settings → MCP.
 - About 80 tools in `lib/mcp/`: `team.ts` (also used by the in-app assistant), `workspace.ts` (leads, clients, projects), `office.ts` (mail, chat, calls, files, boards), `lead-finder.ts`, plus a few shared from `lib/ai/tools.ts`. They run the CRM's own server actions as the token's user (`lib/auth/acting.ts`), and the audit log marks them `via: mcp`.
 - **No MCP tool may change money (invoices, proposals, payments, expenses, billing) or admin (settings, team accounts, roles, client logins, audit log).** `list_invoices` is read only.
-- **Sensitive tools wait for the user.** Deleting, overwriting client notes, contacting anyone outside the team, and approving, emailing or blocking a found lead are saved as an `McpRequest` and run only when that user presses Approve on `/approvals`. The rules are in `lib/mcp/approvals.ts`; add one for every new tool like that. Requests expire after 7 days. Never add a tool that answers a request.
+- **Sensitive tools wait for the user.** Deleting, overwriting client notes, contacting anyone outside the team, and emailing, blocking or deleting a found lead are saved as an `McpRequest` and run only when that user presses Approve on `/approvals`. The rules are in `lib/mcp/approvals.ts`; add one for every new tool like that. Requests expire after 7 days. Never add a tool that answers a request.
 - WhatsApp tools appear only for the Owner, with "AI access to WhatsApp" on.
 - Whiteboard tools: `whiteboard_capabilities`, `list_whiteboards`, `get_whiteboard`, `create_whiteboard`,
   and atomic `edit_whiteboard` operations. Agents receive explicit supported/unsupported capabilities,
@@ -181,13 +181,18 @@ Bring Klyron AI into the rest of the CRM:
 - Configure an MCP client with the endpoint and one-time token shown in Settings → MCP. Keep the token server-side and rotate it if exposed.
 
 ### Lead finder (Productivity → Lead finder)
-- Finds shops (Overture Maps) in Karachi, four UK and four US cities (`areas.ts`) and public Reddit posts, judges them, and keeps drafts for a person to approve. UK shops are kept only when Companies House lists them as an active company (`companies.ts`), because emailing sole traders needs consent.
-- The page, its tab counts and the Excel export all use `filters.ts`, so the file always matches the list. Code: `lib/lead-finder/`, `components/lead-finder/`, `lib/actions/lead-finder.ts`. Tables: `scout_*`.
-- Judging uses Groq (`GROQ_API_KEY`), or Claude through the MCP tools in `lib/mcp/lead-finder.ts`. **No AI tool or background job may approve or send by itself.** A person does, with the Send button or on `/approvals`, at most 10 emails per 24 hours for the whole team.
-- The postal address on emails is Settings → Billing. "Send as" is in the tab's Sender details.
+- **Built for people first.** One table of found leads with six statuses as tabs: New, To review, Approved, Sent, Not a fit, Never contact (`lib/lead-finder/status.ts`). Clicking a row opens a side panel (`?lead=` in the address) where everything can be done by hand: edit details and contacts, pick the email to send to, set your own score, write the message, move to any status, approve, send, add notes, see the history, delete. Tick rows to move, judge with AI, export or delete several at once. **Add lead** adds a business or a post by hand; **Find leads** holds the background searches.
+- The AI's opinion is a label ("AI: contact · 72"), not a list. When it judges a lead, good "contact" and "unsure" go to To review; skips and scores under 50 go to Not a fit with "AI: …" as the reason. A person's own score (`myScore`) replaces the AI's in the table; `shownScore` is the stored value the table sorts and filters by.
+- Moving rules (`canMove` in `status.ts`, unit tested): Approved needs a message (and a subject for shops) and a lead the country rules and do-not-contact list allow; an email the CRM really sent stays in Sent; Never contact is permanent and blocks every email, phone, domain and post author we hold.
+- Every action lives in `lib/lead-finder/manage.ts`, used by the page (`lib/actions/lead-finder.ts`), the bulk bar and the MCP tools (`lib/mcp/lead-finder.ts`), so the AI can do exactly what a person can. **Emailing, Never contact and Delete from the AI wait for the user on `/approvals`**; everything else, including approving, runs directly.
+- Finds shops (Overture Maps) in Karachi, four UK and four US cities (`areas.ts`) and public Reddit posts. UK shops are kept only when Companies House lists them as an active company (`companies.ts`), because emailing sole traders needs consent.
+- The page, its tab counts and the Excel export all use `filters.ts`, so the file always matches the list. Tables: `scout_*`.
+- Judging uses Groq (`GROQ_API_KEY`), per lead from the panel or in batches, or Claude through MCP. **No background job may approve or send.** A person sends, with the Send button or on `/approvals`, at most 10 emails per 24 hours for the whole team.
+- The postal address on emails is Settings → Billing. "Send as" is under Sender details.
 - Jobs run in this process, one at a time. A restart loses only the lead in progress.
-- Personal details of leads nobody contacted are deleted after 90 days (scheduler).
+- Personal details of leads nobody contacted are deleted after 90 days (scheduler); Never contact leads keep theirs.
 - One-time data move from the old Lead Scout app: `prisma/import-lead-scout.ts`.
+- Later ideas, not built yet: turning found leads into pipeline leads, follow-up sequences and a "replied" status, editing cities/types/searches/pitch in the app, more than one job at a time.
 
 ### Phase 8 — In progress
 - **Whiteboard** (`/whiteboard`): persistent visual boards with an infinite-feeling SVG canvas, pan/zoom,
