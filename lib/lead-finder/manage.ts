@@ -31,6 +31,11 @@ export function placeOf(place: string | undefined): { area: string | null; count
   return /^[A-Za-z]{2}$/.test(place) ? { area: null, country: place.toUpperCase() } : null
 }
 
+/** A post's first line as its name, cut at a word with "…" when long. */
+const shortTitle = (text: string) => {
+  const line = text.trim().split("\n")[0].trim()
+  return line.length <= 90 ? line : `${line.slice(0, 90).replace(/\s+\S*$/, "")}…`
+}
 const tidyType = (s: string) => s.trim().toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "").slice(0, 80)
 
 export type NewLeadInput =
@@ -43,7 +48,7 @@ export async function addLead(actor: CurrentUser, input: NewLeadInput): Promise<
     if (!/^https?:\/\//i.test(input.url.trim()) || !URL.canParse(input.url.trim())) return { problems: ["Add the full link to the post, starting with https://"] }
     const postedAt = input.postedAt ? new Date(input.postedAt) : null
     if (postedAt && Number.isNaN(postedAt.getTime())) return { problems: ["The date doesn't look right."] }
-    const id = await addPost({ network: input.network, url: input.url.trim(), author: input.author, title: input.text.trim().split("\n")[0].slice(0, 90), text: input.text.trim(), postedAt, source: `Added by ${actor.name}` }, actor.id)
+    const id = await addPost({ network: input.network, url: input.url.trim(), author: input.author, title: shortTitle(input.text), text: input.text.trim(), postedAt, source: `Added by ${actor.name}` }, actor.id)
     if (!id) return { problems: ["You already have this post, or its author asked not to be contacted."] }
     await log(actor, "add", id, { kind: "post" })
     return { id }

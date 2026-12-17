@@ -258,7 +258,7 @@ export const leadFinderTools: Tool[] = [
     run: async (user, input) => {
       const v = z.object({ foundLeadId: id, to: z.string(), subject: z.string(), body: z.string(), footer: z.string() }).parse(input)
       const lead = await getFoundLead(v.foundLeadId)
-      const sender = await getSender(user.name, lead?.country)
+      const sender = await getSender(user.name, lead)
       if (!lead || lead.subject !== v.subject || lead.body !== v.body || emailsOf(lead)[0] !== v.to || sender.footer !== v.footer) throw new ToolError("Nothing was sent: the message, the address or the sender details changed after this was requested. Ask again.")
       const problems = lead.stage === "APPROVED" ? [] : await moveLead(user, lead.id, "approved")
       if (!problems.length) problems.push(...(await sendFoundLead(lead.id, user.name)))

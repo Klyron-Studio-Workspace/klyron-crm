@@ -29,10 +29,12 @@ const Hidden = (fields: Record<string, string>) => Object.entries(fields).map(([
  */
 function useSaved(action: Action) {
   const toast = useToast()
-  const [state, run, pending] = React.useActionState(action, undefined)
-  React.useEffect(() => {
-    if (state?.ok && state.message) toast.add({ type: "success", title: state.message })
-  }, [state, toast])
+  // The toast shows when the save answers, so it survives the form being remounted with the new values.
+  const [state, run, pending] = React.useActionState<FormState | undefined, FormData>(async (prev, data) => {
+    const answer = await action(prev, data)
+    if (answer?.ok && answer.message) toast.add({ type: "success", title: answer.message })
+    return answer
+  }, undefined)
   const submit = (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault()
     const data = new FormData(e.currentTarget, (e.nativeEvent as SubmitEvent).submitter)

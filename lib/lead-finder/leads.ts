@@ -192,11 +192,11 @@ export async function purgeOldFoundLeads() {
 // ─── Email ──────────────────────────────────────────────────────────────────
 
 /** What goes on outreach emails. The postal address is the one in Settings → Billing. */
-export async function getSender(userName: string, country?: string | null) {
+export async function getSender(userName: string, lead?: { country: string | null; addedById: string | null } | null) {
   const org = await db.orgSettings.findUnique({ where: { id: "org" }, select: { address: true, outreachFrom: true } })
   const address = org?.address?.trim() ?? ""
   const from = org?.outreachFrom ?? mailFromAddress()
-  return { address, outreachFrom: org?.outreachFrom ?? null, from, footer: address ? footer(userName, address, country) : null, canSend: Boolean(address && from && isMailConfigured()) }
+  return { address, outreachFrom: org?.outreachFrom ?? null, from, footer: address ? footer(userName, address, lead?.country ?? null, Boolean(lead?.addedById)) : null, canSend: Boolean(address && from && isMailConfigured()) }
 }
 
 function explain(error: unknown): string {
@@ -210,7 +210,7 @@ function explain(error: unknown): string {
 /** Sends one approved email. Runs only when a person presses Send, or Approve on an AI's request; the AI and the jobs can't. */
 export async function sendFoundLead(id: string, userName: string): Promise<string[]> {
   const lead = await getFoundLead(id)
-  const sender = await getSender(userName, lead?.country)
+  const sender = await getSender(userName, lead)
   if (!lead || lead.kind !== "SHOP" || lead.stage !== "APPROVED" || !lead.subject || !lead.body) return ["This email isn't approved, or it was already sent."]
   if (!sender.canSend || !sender.footer || !sender.from) return ["Outreach email isn't set up yet. Open Sender details first."]
   const blocked = await blockReason(lead)

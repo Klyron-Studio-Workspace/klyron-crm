@@ -145,7 +145,7 @@ const rules: Record<string, Rule> = {
   // Lead finder. Approving runs straight away; emailing, blocking and deleting wait. The email's exact text and address are saved with the request, and the tool refuses if they changed.
   email_found_lead: async (user, input) => {
     const l = await foundLead(input)
-    const sender = await getSender(user.name, l.country)
+    const sender = await getSender(user.name, l)
     const to = emailsOf(l)[0]
     if (l.kind !== "SHOP" || !["ASSESSED", "APPROVED"].includes(l.stage) || !l.subject || !l.body || !to) throw new ToolError("Only shops with an email address and a draft that hasn't been sent can be emailed.")
     if (!sender.canSend || !sender.footer) throw new ToolError("Outreach email isn't set up yet. The user needs to add the studio's postal address in Settings → Billing.")

@@ -97,9 +97,9 @@ export function emailRule(country: string | null, company: string | null = null,
   }
 }
 
-/** Goes under every outreach email: who we are, where the address came from, and how to say no. */
-export function footer(name: string, address: string, country: string | null = null) {
+/** Goes under every outreach email: who we are, where the address came from, and how to say no. `byHand` is for leads a person added themselves. */
+export function footer(name: string, address: string, country: string | null = null, byHand = false) {
   const marketing = country === "GB" || country === "US" ? "This is a marketing email from Klyron. " : ""
   const register = country === "GB" ? " I checked your company on the public Companies House register." : ""
-  return `${name}\nKlyron, www.klyronstudio.com\n${address}\n\n${marketing}I found your shop's email in Overture Maps, a public map dataset, or on your own website.${register} If you'd rather not hear from us, reply "no" and we won't contact you again.`
+  return `${name}\nKlyron, www.klyronstudio.com\n${address}\n\n${marketing}${byHand ? "I found your business's email on a public listing or on your own website." : "I found your shop's email in Overture Maps, a public map dataset, or on your own website."}${register} If you'd rather not hear from us, reply "no" and we won't contact you again.`
 }

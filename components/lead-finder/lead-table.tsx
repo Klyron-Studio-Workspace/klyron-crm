@@ -10,6 +10,7 @@ import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
+import type { FormState } from "@/lib/actions/state"
 import { useToast } from "@/components/ui/toast"
 import { bulkAction } from "@/lib/actions/lead-finder"
 import { cn } from "@/lib/utils"
@@ -47,7 +48,12 @@ export function LeadTable({ rows, showStatus, canWrite, aiOn, moveTo, exportHref
   const params = useSearchParams()
   const toast = useToast()
   const [to, setTo] = React.useState<string | null>(null)
-  const [state, action, pending] = React.useActionState(bulkAction, undefined)
+  const [state, action, pending] = React.useActionState<FormState | undefined, FormData>(async (prev, data) => {
+    const answer = await bulkAction(prev, data)
+    if (answer?.error) toast.add({ type: "error", title: "Nothing changed for some leads", description: answer.error })
+    else if (answer?.message) toast.add({ type: "success", title: answer.message })
+    return answer
+  }, undefined)
   const open = params.get("lead")
 
   // The ticks only cover what's on screen, so a new page or tab starts with none.
@@ -62,10 +68,6 @@ export function LeadTable({ rows, showStatus, canWrite, aiOn, moveTo, exportHref
     setAnswered(state)
     if (state?.ok) setPicked(new Set())
   }
-  React.useEffect(() => {
-    if (state?.error) toast.add({ type: "error", title: "Nothing changed for some leads", description: state.error })
-    else if (state?.message) toast.add({ type: "success", title: state.message })
-  }, [state, toast])
 
   const href = (next: Record<string, string | null>) => {
     const search = new URLSearchParams(params.toString())
@@ -148,7 +150,7 @@ export function LeadTable({ rows, showStatus, canWrite, aiOn, moveTo, exportHref
               )}
               <TableCell className="max-w-72">
                 <Link href={href({ lead: r.id })} scroll={false} className="block truncate font-medium hover:underline">{r.name}</Link>
-                <span className="block truncate text-xs text-muted-foreground">{r.type}<span className="md:hidden">{r.place && `, ${r.place}`}</span></span>
+                <span className="block truncate text-xs text-muted-foreground">{r.type}<span className="md:hidden">{r.place && `, ${r.place}`}</span>{showStatus && <span className="sm:hidden"> · {r.status}</span>}</span>
               </TableCell>
               <TableCell className="hidden max-w-40 truncate text-muted-foreground md:table-cell">{r.place}</TableCell>
               <TableCell className="hidden max-w-56 truncate lg:table-cell">{r.email ?? <span className="text-muted-foreground">none</span>}</TableCell>

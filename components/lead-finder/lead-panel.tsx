@@ -17,14 +17,14 @@ const SENDER = "/productivity/lead-finder?view=sender"
 type Props = { lead: FullLead; user: CurrentUser; canWrite: boolean; aiOn: boolean; closeHref: string; prevHref: string | null; nextHref: string | null; back: string }
 
 /** One plain sentence: what to do with this lead now. */
-function nextStep(lead: FullLead, status: Status, blocked: string | null, canSend: boolean): string {
+function nextStep(lead: FullLead, status: Status, blocked: string | null, canSend: boolean, aiOn: boolean): string {
   const isShop = lead.kind === "SHOP"
   switch (status) {
     case "new":
-      return "Decide if it's worth contacting: set a score and write the message yourself, or press Judge with AI. If it isn't, move it to Not a fit."
+      return `Decide if it's worth contacting: set a score and write the message yourself${aiOn ? ", or press Judge with AI" : ""}. If it isn't, move it to Not a fit.`
     case "review":
       if (blocked) return `It can't be approved: ${blocked}. Move it to Not a fit, or fix the contacts.`
-      return lead.body ? "Read the message, change anything you like, then press Save and approve. Or move it to Not a fit." : "Write the message, or press Write message with AI. Then approve it."
+      return lead.body ? "Read the message, change anything you like, then press Save and approve. Or move it to Not a fit." : `Write the message${aiOn ? ", or press Write message with AI" : ""}. Then approve it.`
     case "approved":
       if (blocked) return `Don't send this: ${blocked}.`
       return isShop ? (canSend ? "Press Send email. Or send it from your own mail program and press I sent it myself." : "Finish the sender details, then send it.") : "Copy the reply, post it from your own account, then press I sent it myself."
@@ -43,7 +43,8 @@ export async function LeadPanel({ lead, user, canWrite, aiOn, closeHref, prevHre
   const isShop = lead.kind === "SHOP"
   const status = statusOf(lead)
   if (status === "expired") return null
-  const [blocked, sender, history] = await Promise.all([blockReason(lead), getSender(user.name, lead.country), historyOf(lead.id, lead)])
+  const details = { name: lead.name, category: lead.category.replaceAll("_", " "), address: lead.address ?? "", website: lead.website ?? "", url: lead.url ?? "", author: lead.author ?? "", text: lead.text ?? "", postedAt: lead.postedAt?.toISOString().slice(0, 10) ?? "", place: lead.area ?? lead.country ?? "" }
+  const [blocked, sender, history] = await Promise.all([blockReason(lead), getSender(user.name, lead), historyOf(lead.id, lead)])
   const emails = emailsOf(lead)
   const age = isShop ? null : ageDays(lead.postedAt)
   const shown = lead.myScore ?? lead.score
@@ -56,7 +57,7 @@ export async function LeadPanel({ lead, user, canWrite, aiOn, closeHref, prevHre
   const links: [string, string | null][] = isShop ? [["Website", lead.website], ["Social page", lead.url]] : [["Open the post", lead.url]]
 
   return (
-    <PanelShell title={lead.name} description={`${STATUSES[status].label}. ${nextStep(lead, status, blocked, sender.canSend)}`} closeHref={closeHref}>
+    <PanelShell title={lead.name} description={`${STATUSES[status].label}. ${nextStep(lead, status, blocked, sender.canSend, aiOn)}`} closeHref={closeHref}>
       <header className="flex flex-col gap-4 px-5 pt-5 pb-5 sm:px-6">
         <div className="flex items-center gap-1 pr-10 text-muted-foreground">
           <Button variant="ghost" size="icon-sm" aria-label="Previous lead" disabled={!prevHref} nativeButton={false} render={prevHref ? <Link href={prevHref} scroll={false} /> : <span />}><ChevronLeftIcon /></Button>
@@ -82,7 +83,7 @@ export async function LeadPanel({ lead, user, canWrite, aiOn, closeHref, prevHre
         </div>
         <div role="status" className={`rounded-lg px-4 py-3 ${blocked && status !== "never" ? "bg-destructive-tint text-primary-strong" : "bg-primary-tint"}`}>
           <p className="text-xs font-medium tracking-wide text-muted-foreground uppercase">Next step</p>
-          <p className="mt-0.5 text-foreground">{nextStep(lead, status, blocked, sender.canSend)}</p>
+          <p className="mt-0.5 text-foreground">{nextStep(lead, status, blocked, sender.canSend, aiOn)}</p>
         </div>
         {canWrite && <StatusControl id={lead.id} stage={lead.stage} current={STATUSES[status].label} options={moveOptions} locked={locked} />}
         {canWrite && aiOn && status !== "never" && status !== "sent" && <AiButtons id={lead.id} canDraft={status !== "approved"} />}
@@ -96,7 +97,7 @@ export async function LeadPanel({ lead, user, canWrite, aiOn, closeHref, prevHre
           footer={isShop && (
             <div className="text-xs leading-relaxed text-muted-foreground">
               <p className="font-medium text-foreground">Added below your message</p>
-              <p className="mt-1 whitespace-pre-line">{sender.footer ?? footer(user.name, "(postal address missing)", lead.country)}</p>
+              <p className="mt-1 whitespace-pre-line">{sender.footer ?? footer(user.name, "(postal address missing)", lead.country, Boolean(lead.addedById))}</p>
               {!sender.footer && <Link href={SENDER} className="mt-1 inline-block text-primary-strong underline-offset-4 hover:underline">Set up sender details</Link>}
             </div>
           )}
@@ -129,14 +130,13 @@ export async function LeadPanel({ lead, user, canWrite, aiOn, closeHref, prevHre
 
       <section className="flex flex-col gap-4 border-t border-border px-5 py-5 sm:px-6">
         <h3 className="font-heading font-semibold">Score</h3>
-        <ScoreForm id={lead.id} myScore={lead.myScore} myReason={lead.myReason ?? ""} canWrite={canWrite && status !== "never"} />
+        <ScoreForm key={`${lead.id}:${lead.myScore ?? ""}:${lead.myReason ?? ""}`} id={lead.id} myScore={lead.myScore} myReason={lead.myReason ?? ""} canWrite={canWrite && status !== "never"} />
         {lead.assessedAt ? <AiReasons lead={lead} /> : <p className="text-muted-foreground">The AI hasn&apos;t judged this lead.</p>}
       </section>
 
       <ContactsForm key={`${lead.id}-${lead.contacts.map((c) => c.id).join()}`} id={lead.id} emails={lead.contacts.filter((c) => c.kind === "EMAIL").map((c) => c.value)} phones={lead.contacts.filter((c) => c.kind === "PHONE").map((c) => c.value)} sendTo={sendTo} canWrite={canWrite && status !== "never"} />
       <DetailsForm
-        key={`${lead.id}-details`} id={lead.id} isShop={isShop} places={places} canWrite={canWrite}
-        details={{ name: lead.name, category: lead.category.replaceAll("_", " "), address: lead.address ?? "", website: lead.website ?? "", url: lead.url ?? "", author: lead.author ?? "", text: lead.text ?? "", postedAt: lead.postedAt?.toISOString().slice(0, 10) ?? "", place: lead.area ?? lead.country ?? "" }}
+        key={`${lead.id}:${JSON.stringify(details)}`} id={lead.id} isShop={isShop} places={places} canWrite={canWrite} details={details}
       />
 
       <section className="flex flex-col gap-4 border-t border-border px-5 py-5 sm:px-6">
