@@ -5,45 +5,135 @@ import { db } from "@/lib/db"
 import { AREAS, COUNTRIES, type AreaKey } from "@/lib/lead-finder/areas"
 import { emailDomain, nameTokens, ownDomain, ownsSite } from "@/lib/lead-finder/contact"
 import { judgeLead } from "@/lib/lead-finder/judge"
-import { addPost, addShop, waitingLeads, waitingWhere } from "@/lib/lead-finder/leads"
+import { addPost, addShop, waitingLeads } from "@/lib/lead-finder/leads"
 import { ageDays, GOOD_SCORE } from "@/lib/lead-finder/rules"
+import { isMinuteLimit, WEB_DOWN } from "@/lib/lead-finder/search-rules"
 import { webSearch, type SearchItem } from "@/lib/lead-finder/search"
 import { pullShops } from "@/lib/lead-finder/shops"
 import { domainGone, readSite, type SitePage } from "@/lib/lead-finder/site"
 import { dayKey } from "@/lib/format"
 
-/** Shops checked, and leads judged, per run. */
+/**
+ * The work a search does, one step at a time. searches.ts runs them for one person's search;
+ * each step touches only the shops that search claimed and the leads its owner owns.
+ */
+
+/** Shops checked, and leads judged, per round. */
 export const BATCH = 20
 
-type Count = { label: string; n: number }
-export type Job = { name: JobName; doing: string; startedBy: string; area: AreaKey; state: "running" | "done" | "failed" | "stopped"; log: string[]; counts: Record<string, Count>; abort: AbortController }
-type Step = (job: Job) => Promise<void>
+/** One running search, as the steps see it. */
+export type Run = {
+  id: string
+  ownerId: string
+  ownerName: string
+  signal: AbortSignal
+  say: (line: string) => void
+  add: (key: string, label: string, n?: number) => void
+  count: (key: string) => number
+  doing: (text: string) => void
+  /** Writes counts, log and `doing` to the database. */
+  save: () => Promise<void>
+  /** A web search answered, so earlier failures no longer count. */
+  webOk: () => Promise<void>
+}
 
-const say = (job: Job, line: string) => { job.log = [...job.log, line].slice(-200) }
-const add = (job: Job, key: string, label: string, n = 1) => { job.counts[key] = { label, n: (job.counts[key]?.n ?? 0) + n } }
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
-const findShops: Step = async (job) => {
-  const { label, country } = AREAS[job.area]
-  job.doing = `Getting ${label} shops from open map data${country === "GB" ? " and checking them against the UK company register" : ""}. This can take several minutes`
-  const { release, shops } = await pullShops(job.area, job.abort.signal)
-  add(job, "shops", "new shops", 0)
-  for (const shop of shops) {
-    job.abort.signal.throwIfAborted()
-    if ((await addShop(shop, `Overture Maps ${release}`)) === "added") add(job, "shops", "new shops")
+// ─── Shared AI limiter: at most 2 AI calls at once across every search ─────────
+
+const AI_AT_ONCE = 2
+const ai = globalThis as unknown as { leadFinderAi?: { active: number; queue: (() => void)[] } }
+const gate = (ai.leadFinderAi ??= { active: 0, queue: [] })
+
+async function withAi<T>(fn: () => Promise<T>): Promise<T> {
+  while (gate.active >= AI_AT_ONCE) await new Promise<void>((resolve) => gate.queue.push(resolve))
+  gate.active++
+  try {
+    return await fn()
+  } finally {
+    gate.active--
+    gate.queue.shift()?.()
   }
-  if (job.counts.shops.n) await logEvent({ actor: systemActor, action: "lead_finder.found", metadata: { place: label, shops: job.counts.shops.n, startedBy: job.startedBy } })
-  say(job, `${shops.length} ${label} shops in the list have an email${country === "GB" ? " and are active limited companies" : " and no website"}.`)
 }
 
-const checkShops: Step = async (job) => {
-  job.doing = "Checking which shops already have a website"
-  const shops = await db.scoutLead.findMany({ where: { kind: "SHOP", stage: "FOUND", area: job.area }, orderBy: [{ website: "asc" }, { confidence: "desc" }] /* the database puts shops without a website first */, take: BATCH, include: { contacts: true } })
-  add(job, "checked", "shops checked", 0)
-  if (!shops.length) say(job, `There are no new ${AREAS[job.area].label} shops left to check. Pick another place.`)
+/** Judges one lead, waiting out short per-minute limits (up to 3 tries). A daily limit is thrown to the runner. */
+async function judgeOne(run: Run, id: string) {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await withAi(() => judgeLead(id, run.signal))
+    } catch (error) {
+      run.signal.throwIfAborted()
+      if (attempt >= 3 || !isMinuteLimit(messageOf(error))) throw error
+      await pause(20_000 * attempt)
+    }
+  }
+}
+
+// ─── Shops ──────────────────────────────────────────────────────────────────
+
+/** A city's shop list is downloaded by one search at a time; a second search of the same city waits for it. */
+const locks = globalThis as unknown as { leadFinderCityLocks?: Map<string, Promise<unknown>> }
+const cityLocks = (locks.leadFinderCityLocks ??= new Map())
+
+const freeShops = (area: AreaKey) => ({ kind: "SHOP" as const, stage: "FOUND" as const, area, claimedBy: null, ownerId: null })
+
+/** Downloads the city's shops if none are left to check. Returns false when there still are none. */
+export async function getShopList(run: Run, area: AreaKey): Promise<boolean> {
+  const busy = cityLocks.get(area)
+  if (busy) {
+    run.doing(`Waiting for another search to finish getting the ${AREAS[area].label} shop list`)
+    await run.save()
+    await busy.catch(() => undefined)
+    if (await db.scoutLead.count({ where: freeShops(area) })) return true
+  }
+  const work = pullCity(run, area)
+  cityLocks.set(area, work)
+  try {
+    await work
+  } finally {
+    if (cityLocks.get(area) === work) cityLocks.delete(area)
+  }
+  return (await db.scoutLead.count({ where: freeShops(area) })) > 0
+}
+
+async function pullCity(run: Run, area: AreaKey) {
+  const { label, country } = AREAS[area]
+  run.doing(`Getting ${label} shops from open map data${country === "GB" ? " and checking them against the UK company register" : ""}. This can take several minutes`)
+  await run.save()
+  const { release, shops } = await pullShops(area, run.signal)
+  run.add("shops", "new shops", 0)
+  let added = 0
   for (const shop of shops) {
-    job.abort.signal.throwIfAborted()
+    run.signal.throwIfAborted()
+    if ((await addShop(shop, `Overture Maps ${release}`)) === "added") added++
+  }
+  run.add("shops", "new shops", added)
+  if (added) await logEvent({ actor: systemActor, action: "lead_finder.found", metadata: { place: label, shops: added, startedBy: run.ownerName } })
+  run.say(`${shops.length} ${label} shops in the list have an email${country === "GB" ? " and are active limited companies" : " and no website"}. ${added} were new.`)
+  await run.save()
+}
+
+/** Claims up to BATCH unchecked shops in one database step each round; another search can't take them. */
+export async function claimShops(searchId: string, area: AreaKey, take = BATCH) {
+  for (let tries = 0; tries < 3; tries++) {
+    const free = await db.scoutLead.findMany({ where: freeShops(area), orderBy: [{ website: "asc" }, { confidence: "desc" }] /* shops without a website first */, take, select: { id: true } })
+    if (!free.length) return []
+    await db.scoutLead.updateMany({ where: { id: { in: free.map((f) => f.id) }, ...freeShops(area) }, data: { claimedBy: searchId } })
+    const mine = await db.scoutLead.findMany({ where: { claimedBy: searchId, stage: "FOUND" }, include: { contacts: true } })
+    if (mine.length) return mine
+    // Another search took them all between the two steps: look again.
+  }
+  return []
+}
+
+/** Checks the claimed shops for a website. Each checked shop becomes the search owner's lead. */
+export async function checkShops(run: Run, area: AreaKey, shops: Awaited<ReturnType<typeof claimShops>>) {
+  run.doing("Checking which shops already have a website")
+  await run.save()
+  run.add("checked", "shops checked", 0)
+  for (const shop of shops) {
+    run.signal.throwIfAborted()
     const phones = shop.contacts.filter((c) => c.kind === "PHONE").map((c) => c.value)
     const emails: string[] = []
     for (const { id, kind, value } of shop.contacts) {
@@ -54,15 +144,13 @@ const checkShops: Step = async (job) => {
     }
     let results: SearchItem[]
     try {
-      results = (await webSearch(`${shop.name} ${shop.category.replaceAll("_", " ")} ${AREAS[job.area].label} ${COUNTRIES[AREAS[job.area].country]}`, 6, job.abort.signal))
+      results = (await webSearch(`${shop.name} ${shop.category.replaceAll("_", " ")} ${AREAS[area].label} ${COUNTRIES[AREAS[area].country]}`, 6, run.signal))
         .filter((r) => r.url && !/linkedin\.com\/in\//.test(r.url)) // people's profiles aren't ours to collect
     } catch (error) {
-      job.abort.signal.throwIfAborted()
-      const why = `Web search stopped working, so the rest stay in the list for later: ${messageOf(error)}`
-      // What's already checked can still be judged.
-      if (!(await waitingLeads(1, job.area)).length) throw new Error(why)
-      return say(job, why)
+      run.signal.throwIfAborted()
+      throw new Error(`${WEB_DOWN}: ${messageOf(error)}`)
     }
+    await run.webOk()
     const tokens = nameTokens(shop.name)
     const listed = shop.website && ownDomain(shop.website)
     const candidates = new Map<string, string>()
@@ -91,32 +179,45 @@ const checkShops: Step = async (job) => {
     const search = results.map((r) => `${r.title ?? ""}\n${r.url}\n${r.text.replace(/\s+/g, " ").slice(0, 400)}`).join("\n\n")
     const found = new Set(site?.pages.flatMap((p) => p.emails.slice(0, 3)))
     await db.$transaction([
+      // A shop half-checked before a restart is checked again from scratch, so its pages aren't doubled.
+      db.scoutPage.deleteMany({ where: { leadId: shop.id } }),
       db.scoutPage.createMany({ data: [
         { leadId: shop.id, kind: "RECORD", url: "our own check", text: record },
         ...(search ? [{ leadId: shop.id, kind: "SEARCH" as const, url: "web search", text: search }] : []),
         ...(site?.pages ?? []).map((p) => ({ leadId: shop.id, kind: "SITE" as const, url: p.url, text: `Title: ${p.title}\n${p.facts.join("\n")}\n\n${p.text.slice(0, 6000)}` })),
       ] }),
       db.scoutContact.createMany({ data: [...found].map((value) => ({ leadId: shop.id, kind: "EMAIL" as const, value, source: site!.domain })), skipDuplicates: true }),
-      db.scoutLead.update({ where: { id: shop.id }, data: { stage: "CHECKED", checkedAt: new Date(), website: site?.pages[0].url ?? shop.website, domain: site?.domain ?? listed } }),
+      db.scoutLead.update({ where: { id: shop.id }, data: { stage: "CHECKED", checkedAt: new Date(), website: site?.pages[0].url ?? shop.website, domain: site?.domain ?? listed, ownerId: run.ownerId, claimedBy: null } }),
     ])
-    add(job, "checked", "shops checked")
-    say(job, `${shop.name}: ${site ? `has a website, ${site.domain}` : listed ? `lists ${listed}, which we couldn't open` : "no website found"}`)
+    run.add("checked", "shops checked")
+    run.say(`${shop.name}: ${site ? `has a website, ${site.domain}` : listed ? `lists ${listed}, which we couldn't open` : "no website found"}`)
+    await run.save()
   }
 }
 
-const judge = (onlyArea: boolean): Step => async (job) => {
-  job.doing = "Judging leads and writing drafts"
-  add(job, "judged", "leads judged", 0)
-  add(job, "good", "worth contacting", 0)
-  for (const { id, name } of await waitingLeads(BATCH, onlyArea ? job.area : undefined)) {
-    job.abort.signal.throwIfAborted()
-    const result = await judgeLead(id, job.abort.signal)
-    if (!result.saved) { say(job, `${name}: left waiting. ${result.why}`); continue }
-    add(job, "judged", "leads judged")
-    if (result.verdict === "contact" && result.score >= GOOD_SCORE) add(job, "good", "worth contacting")
-    say(job, `${name}: ${result.verdict}, ${result.score} out of 100`)
+/** Judges the owner's leads the AI hasn't seen, BATCH at a time, until none are left. Only one city's when `area` is given. */
+export async function judgeWaiting(run: Run, area?: AreaKey) {
+  run.add("judged", "leads judged", 0)
+  run.add("good", "worth contacting", 0)
+  const skipped = new Set<string>()
+  for (;;) {
+    const waiting = (await waitingLeads(BATCH + skipped.size, { area, ownerId: run.ownerId })).filter((l) => !skipped.has(l.id)).slice(0, BATCH)
+    if (!waiting.length) return
+    run.doing("Judging leads and writing drafts")
+    await run.save()
+    for (const { id, name } of waiting) {
+      run.signal.throwIfAborted()
+      const result = await judgeOne(run, id)
+      if (!result.saved) { skipped.add(id); run.say(`${name}: left waiting. ${result.why}`); continue }
+      run.add("judged", "leads judged")
+      if (result.verdict === "contact" && result.score >= GOOD_SCORE) run.add("good", "worth contacting")
+      run.say(`${name}: ${result.verdict}, ${result.score} out of 100`)
+      await run.save()
+    }
   }
 }
+
+// ─── Reddit ─────────────────────────────────────────────────────────────────
 
 const MAX_POST_AGE = 60 // days. The free search runs weeks behind, so a shorter limit finds nothing.
 /** Obvious adverts from other developers. The AI sorts out the rest. */
@@ -127,75 +228,33 @@ const REDDIT_SEARCHES = [
   "need JazzCash or Easypaisa payment integration for my website", "UK small business looking for website developer",
 ]
 
-const searchReddit: Step = async (job) => {
-  job.doing = "Searching public Reddit posts"
-  add(job, "posts", "new posts", 0)
+/** Public Reddit posts from people hiring. New posts belong to the search's owner. */
+export async function searchReddit(run: Run) {
+  run.doing("Searching public Reddit posts")
+  await run.save()
+  run.add("posts", "new posts", 0)
   const month = new Date().toLocaleDateString("en-GB", { month: "long", year: "numeric" })
-  let failed = 0, seen = 0, old = 0, adverts = 0
+  let failed = 0, seen = 0, old = 0, adverts = 0, added = 0
   for (const query of REDDIT_SEARCHES) {
-    job.abort.signal.throwIfAborted()
+    run.signal.throwIfAborted()
     try {
-      for (const i of await webSearch(`(${query} ${month}) (site:reddit.com/r/)`, 25, job.abort.signal)) {
+      for (const i of await webSearch(`(${query} ${month}) (site:reddit.com/r/)`, 25, run.signal)) {
         const age = ageDays(i.publishedAt)
         if (!i.url || !i.title || !/^https:\/\/(\w+\.)?reddit\.com\/r\//.test(i.url)) continue
         seen++
         if (age === null || age > MAX_POST_AGE) { old++; continue }
         if (ADVERT.test(i.title) && !/\bhiring\b/i.test(i.title)) { adverts++; continue }
-        if (await addPost({ network: "reddit", url: i.url, author: i.author, title: i.title, text: i.text, postedAt: i.publishedAt, source: "Public web search" })) add(job, "posts", "new posts")
+        if (await addPost({ network: "reddit", url: i.url, author: i.author, title: i.title, text: i.text, postedAt: i.publishedAt, source: "Public web search" }, { ownerId: run.ownerId })) { added++; run.add("posts", "new posts") }
       }
     } catch (error) {
-      job.abort.signal.throwIfAborted()
+      run.signal.throwIfAborted()
       failed++
-      say(job, `"${query}" failed: ${messageOf(error)}`)
+      run.say(`"${query}" failed: ${messageOf(error)}`)
     }
+    await run.save()
     await pause(2000)
   }
-  if (job.counts.posts.n) await logEvent({ actor: systemActor, action: "lead_finder.found", metadata: { network: "reddit", posts: job.counts.posts.n, startedBy: job.startedBy } })
-  say(job, `${seen} results: ${old} older than ${MAX_POST_AGE} days or undated, ${adverts} adverts from other developers. Posts you already have aren't added again.`)
-  if (failed === REDDIT_SEARCHES.length) throw new Error("None of the searches worked.")
-}
-
-/** The only things the app can start. */
-const JOBS = {
-  more: async (area: AreaKey): Promise<Step[]> => {
-    const [waiting, found] = await Promise.all([db.scoutLead.count({ where: { AND: [waitingWhere, { area }] } }), db.scoutLead.count({ where: { stage: "FOUND", area } })])
-    return waiting >= BATCH ? [judge(true)] : [...(found ? [] : [findShops]), checkShops, judge(true)]
-  },
-  judge: async () => [judge(false)],
-  reddit: async () => [searchReddit],
-  shops: async () => [findShops],
-}
-export type JobName = keyof typeof JOBS
-export const isJob = (s: unknown): s is JobName => typeof s === "string" && Object.hasOwn(JOBS, s)
-
-// The CRM runs as one process (see deploy/ecosystem.config.cjs), so one job slot in memory is enough.
-// Every finished lead is already saved; a restart loses only the one in progress.
-const memory = globalThis as unknown as { leadFinderJob?: Job }
-export const currentJob = () => memory.leadFinderJob
-
-/** One job at a time for the whole team. Returns false when one is already running. */
-export function startJob(name: JobName, startedBy: string, area: AreaKey): boolean {
-  if (memory.leadFinderJob?.state === "running") return false
-  const job: Job = { name, doing: "Starting", startedBy, area, state: "running", log: [], counts: {}, abort: new AbortController() }
-  memory.leadFinderJob = job
-  void (async () => {
-    try {
-      for (const step of await JOBS[name](area)) await step(job)
-      job.state = "done"
-    } catch (error) {
-      if (job.abort.signal.aborted) return
-      job.state = "failed"
-      const why = messageOf(error)
-      say(job, /tokens per day|requests per day/i.test(why) ? "Today's free AI allowance is used up. The rest stay under Waiting. Try again in a few hours." : why)
-      console.error(`[lead finder] ${name} failed:`, error)
-    }
-  })()
-  return true
-}
-
-export function stopJob() {
-  const job = memory.leadFinderJob
-  if (job?.state !== "running") return
-  job.state = "stopped"
-  job.abort.abort()
+  if (added) await logEvent({ actor: systemActor, action: "lead_finder.found", metadata: { network: "reddit", posts: added, startedBy: run.ownerName } })
+  run.say(`${seen} results: ${old} older than ${MAX_POST_AGE} days or undated, ${adverts} adverts from other developers. Posts you already have aren't added again.`)
+  if (failed === REDDIT_SEARCHES.length) throw new Error(`${WEB_DOWN}: none of the Reddit searches worked.`)
 }

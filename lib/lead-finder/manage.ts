@@ -10,6 +10,7 @@ import { Prisma } from "@/lib/generated/prisma/client"
 import { AREAS, COUNTRIES, isArea } from "@/lib/lead-finder/areas"
 import { cleanEmail, cleanPhone, ownDomain, publicUrl } from "@/lib/lead-finder/contact"
 import { addPost, blockReason, getFoundLead, GONE, isBlocked, JUDGEABLE, move, neverContact, sourceKey } from "@/lib/lead-finder/leads"
+import { canTake, canWork, giveProblem, notYours } from "@/lib/lead-finder/owners"
 import { checkDraft } from "@/lib/lead-finder/rules"
 import { canMove, STATUSES, stageFor, statusOf, type Status } from "@/lib/lead-finder/status"
 
@@ -20,6 +21,13 @@ import { canMove, STATUSES, stageFor, statusOf, type Status } from "@/lib/lead-f
 
 const log = (actor: CurrentUser, action: string, id: string, metadata?: Prisma.InputJsonObject) =>
   logEvent({ actor: userActor(actor), action: `lead_finder.${action}`, entity: { type: "scout_lead", id }, metadata })
+
+/** Null when the person may change this lead, else why not (owners.ts). Every change below asks first. */
+export async function workProblem(actor: CurrentUser, id: string): Promise<string | null> {
+  const lead = await db.scoutLead.findUnique({ where: { id }, select: { ownerId: true, owner: { select: { name: true } } } })
+  if (!lead) return GONE
+  return canWork(actor, lead) ? null : notYours(lead.owner?.name ?? null)
+}
 
 export const NETWORKS = ["facebook", "instagram", "linkedin", "x", "reddit", "other"] as const
 export type Network = (typeof NETWORKS)[number]
@@ -48,7 +56,7 @@ export async function addLead(actor: CurrentUser, input: NewLeadInput): Promise<
     if (!/^https?:\/\//i.test(input.url.trim()) || !URL.canParse(input.url.trim())) return { problems: ["Add the full link to the post, starting with https://"] }
     const postedAt = input.postedAt ? new Date(input.postedAt) : null
     if (postedAt && Number.isNaN(postedAt.getTime())) return { problems: ["The date doesn't look right."] }
-    const id = await addPost({ network: input.network, url: input.url.trim(), author: input.author, title: shortTitle(input.text), text: input.text.trim(), postedAt, source: `Added by ${actor.name}` }, actor.id)
+    const id = await addPost({ network: input.network, url: input.url.trim(), author: input.author, title: shortTitle(input.text), text: input.text.trim(), postedAt, source: `Added by ${actor.name}` }, { addedById: actor.id, ownerId: actor.id })
     if (!id) return { problems: ["You already have this post, or its author asked not to be contacted."] }
     await log(actor, "add", id, { kind: "post" })
     return { id }
@@ -78,7 +86,7 @@ export async function addLead(actor: CurrentUser, input: NewLeadInput): Promise<
   const lead = await db.scoutLead.create({
     data: {
       kind: "SHOP", stage: "CHECKED", sourceKey: sourceKey(`manual:${randomUUID()}`), name, category, address: input.address?.trim().slice(0, 500) || null,
-      area: where!.area, country: where!.country, website, domain, source, addedById: actor.id, checkedAt: new Date(),
+      area: where!.area, country: where!.country, website, domain, source, addedById: actor.id, ownerId: actor.id, checkedAt: new Date(),
       contacts: { create: [...(email ? [{ kind: "EMAIL" as const, value: email, source }] : []), ...(phone ? [{ kind: "PHONE" as const, value: phone, source }] : [])] },
     },
     select: { id: true },
@@ -90,6 +98,7 @@ export async function addLead(actor: CurrentUser, input: NewLeadInput): Promise<
 export type DetailFields = Partial<Record<"name" | "category" | "address" | "website" | "url" | "author" | "text" | "postedAt" | "place", string>>
 
 export async function updateDetails(actor: CurrentUser, id: string, fields: DetailFields): Promise<string[]> {
+  { const no = await workProblem(actor, id); if (no) return [no] }
   const lead = await getFoundLead(id)
   if (!lead || lead.stage === "EXPIRED") return [GONE]
   const data: Prisma.ScoutLeadUpdateManyMutationInput = {}
@@ -128,6 +137,7 @@ export async function updateDetails(actor: CurrentUser, id: string, fields: Deta
 
 /** Replaces the lead's emails and phones. `sendTo` is the email the message goes to. */
 export async function setContacts(actor: CurrentUser, id: string, contacts: { kind: "EMAIL" | "PHONE"; value: string }[], sendTo?: string): Promise<string[]> {
+  { const no = await workProblem(actor, id); if (no) return [no] }
   const lead = await getFoundLead(id)
   if (!lead || lead.stage === "EXPIRED") return [GONE]
   if (lead.stage === "NEVER") return ["Blocked leads keep the details they were blocked with."]
@@ -171,6 +181,7 @@ function moveData(to: Status, reason: string | undefined, myScore: number | null
 
 /** Moves a lead to any status the rules in status.ts allow. `seenStage` is the stage the person was looking at. */
 export async function moveLead(actor: CurrentUser, id: string, to: Status, opts: { reason?: string; seenStage?: string } = {}): Promise<string[]> {
+  { const no = await workProblem(actor, id); if (no) return [no] }
   const lead = await getFoundLead(id)
   if (!lead || (opts.seenStage && lead.stage !== opts.seenStage)) return [GONE]
   const from = statusOf(lead)
@@ -198,6 +209,7 @@ export async function undoDecision(actor: CurrentUser, id: string): Promise<stri
 
 /** A person's own score. Null clears it, so the AI's score shows again. */
 export async function setMyScore(actor: CurrentUser, id: string, score: number | null, reason: string): Promise<string[]> {
+  { const no = await workProblem(actor, id); if (no) return [no] }
   if (score !== null && !(Number.isInteger(score) && score >= 0 && score <= 100)) return ["The score must be a whole number from 0 to 100."]
   const lead = await getFoundLead(id)
   if (!lead || lead.stage === "EXPIRED") return [GONE]
@@ -211,6 +223,7 @@ export async function setMyScore(actor: CurrentUser, id: string, score: number |
 
 /** Saves the message as written. An empty body removes it. */
 export async function saveMessage(actor: CurrentUser, id: string, subject: string, body: string): Promise<string[]> {
+  { const no = await workProblem(actor, id); if (no) return [no] }
   const lead = await getFoundLead(id)
   if (!lead) return [GONE]
   if (!([...JUDGEABLE, "APPROVED"] as string[]).includes(lead.stage)) return ["Sent and blocked leads keep their message."]
@@ -227,6 +240,7 @@ export async function saveMessage(actor: CurrentUser, id: string, subject: strin
 }
 
 export async function addNote(actor: CurrentUser, id: string, text: string): Promise<string[]> {
+  { const no = await workProblem(actor, id); if (no) return [no] }
   const note = text.replace(/\r\n?/g, "\n").trim().slice(0, 2000)
   if (!note) return ["Write the note first."]
   const lead = await getFoundLead(id)
@@ -239,12 +253,43 @@ export async function addNote(actor: CurrentUser, id: string, text: string): Pro
 
 /** Removes the lead and what was read about it. A later search may find it again; the block list is kept. */
 export async function deleteLead(actor: CurrentUser, id: string): Promise<string[]> {
+  { const no = await workProblem(actor, id); if (no) return [no] }
   const lead = await db.scoutLead.findUnique({ where: { id }, select: { name: true, sentAt: true } })
   if (!lead) return [GONE]
   // Sent emails count towards the daily limit, so they stay on record.
   if (lead.sentAt) return ["The CRM emailed this lead, so it stays on record."]
   await db.scoutLead.delete({ where: { id } })
   await log(actor, "delete", id, { name: lead.name })
+  return []
+}
+
+/** Makes an Unassigned lead the person's own. If two press at once, one wins. */
+export async function takeLead(actor: CurrentUser, id: string): Promise<string[]> {
+  const lead = await db.scoutLead.findUnique({ where: { id }, select: { ownerId: true, owner: { select: { name: true } } } })
+  if (!lead) return [GONE]
+  if (lead.ownerId === actor.id) return ["It's already yours."]
+  if (!canTake(actor, lead)) return [lead.owner ? `${lead.owner.name} has this lead already.` : "Only team members can take a lead."]
+  const { count } = await db.scoutLead.updateMany({ where: { id, ownerId: null }, data: { ownerId: actor.id } })
+  if (!count) {
+    const now = await db.scoutLead.findUnique({ where: { id }, select: { owner: { select: { name: true } } } })
+    return [now?.owner ? `${now.owner.name} took this lead just now.` : GONE]
+  }
+  await log(actor, "take", id)
+  return []
+}
+
+/** Hands a lead to a team member. Its owner may; so may Owners and Admins. */
+export async function giveLead(actor: CurrentUser, id: string, toId: string): Promise<string[]> {
+  const [lead, to] = await Promise.all([
+    db.scoutLead.findUnique({ where: { id }, select: { ownerId: true, owner: { select: { name: true } } } }),
+    db.user.findUnique({ where: { id: toId }, select: { id: true, role: true, name: true } }),
+  ])
+  if (!lead) return [GONE]
+  const problem = giveProblem(actor, lead, to)
+  if (problem) return [problem]
+  const { count } = await db.scoutLead.updateMany({ where: { id, ownerId: lead.ownerId }, data: { ownerId: to!.id } })
+  if (!count) return [GONE]
+  await log(actor, "give", id, { from: lead.owner?.name ?? "nobody", to: to!.name })
   return []
 }
 
@@ -266,6 +311,8 @@ const words: Record<string, (m: Record<string, unknown>) => string> = {
   sent: () => "Marked as sent",
   email: () => "Emailed from the CRM",
   undo: () => "Undid the last decision",
+  take: () => "Took this lead",
+  give: (m) => `Gave this lead to ${String(m.to)}`,
 }
 
 /** The lead's timeline, oldest first, from the audit log. */
@@ -280,14 +327,19 @@ export async function historyOf(id: string, found?: { foundAt: Date; source: str
   return found && !found.source.startsWith("Added by") ? [{ at: found.foundAt, who: "Lead finder", what: `Found in ${found.source}` }, ...rows] : rows
 }
 
+/** The grouped reason for leads someone else owns (or nobody does yet). */
+export const OTHERS = "belong to someone else"
+
 /** Runs one action on many leads. Failures are grouped by reason. */
 export async function bulk(ids: string[], run: (id: string) => Promise<string[]>) {
   let done = 0
   const failed = new Map<string, number>()
   for (const id of [...new Set(ids)].slice(0, 200)) {
     const problems = await run(id)
+    // Every "this is X's lead" refusal counts as one reason, whoever X is.
+    const reason = problems[0] && (problems[0].startsWith("This is ") || problems[0].startsWith("This lead isn't assigned")) ? OTHERS : problems[0]
     if (!problems.length) done++
-    else failed.set(problems[0], (failed.get(problems[0]) ?? 0) + 1)
+    else failed.set(reason, (failed.get(reason) ?? 0) + 1)
   }
   return { done, failed: [...failed].map(([reason, count]) => ({ reason, count })) }
 }

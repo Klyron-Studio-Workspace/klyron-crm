@@ -24,9 +24,18 @@ export function readFilters(get: (key: string) => unknown): Filters {
 }
 
 
-export function filterWhere({ q, place, type, score, ai, source }: Filters): Prisma.ScoutLeadWhereInput {
+/** Whose leads: mine (the default), all, unassigned, or one person's id. */
+export type Who = "mine" | "all" | "unassigned" | (string & {})
+export const whoOf = (filters: Filters): Who => filters.who || "mine"
+
+/** `me` is the person looking. Without one (no signed-in person), every owner is shown. */
+export function filterWhere({ who, q, place, type, score, ai, source }: Filters, me?: string): Prisma.ScoutLeadWhereInput {
   const least = Number(score)
   const and: Prisma.ScoutLeadWhereInput[] = []
+  const scope = who || "mine"
+  if (scope === "unassigned") and.push({ ownerId: null })
+  else if (scope === "mine") { if (me) and.push({ ownerId: me }) }
+  else if (scope !== "all") and.push({ ownerId: scope })
   if (isArea(place)) and.push({ area: place })
   else if (place && Object.hasOwn(COUNTRIES, place)) and.push({ country: place })
   if (type) and.push({ category: type })
@@ -41,7 +50,7 @@ export function filterWhere({ q, place, type, score, ai, source }: Filters): Pri
 }
 
 /** One tab, narrowed by the filters. */
-export const listWhere = (tab: Tab, filters: Filters): Prisma.ScoutLeadWhereInput => ({ AND: [tabWhere(tab), filterWhere(filters)] })
+export const listWhere = (tab: Tab, filters: Filters, me?: string): Prisma.ScoutLeadWhereInput => ({ AND: [tabWhere(tab), filterWhere(filters, me)] })
 
 export const SORTS = { score: "Score", name: "Name", found: "Found" } as const
 export type SortKey = keyof typeof SORTS

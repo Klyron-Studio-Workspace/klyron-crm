@@ -10,10 +10,10 @@ import { can, requireTeamUser, type CurrentUser } from "@/lib/auth/dal"
 import { db } from "@/lib/db"
 import { isLeadAiConfigured } from "@/lib/leads/ai"
 import { isArea } from "@/lib/lead-finder/areas"
-import { isJob, startJob, stopJob } from "@/lib/lead-finder/jobs"
 import { draftLead, judgeLead } from "@/lib/lead-finder/judge"
 import { getSender, sendFoundLead } from "@/lib/lead-finder/leads"
-import { addLead, addNote, bulk, deleteLead, moveLead, NETWORKS, saveMessage, setContacts, setMyScore, undoDecision, updateDetails, type DetailFields, type Network } from "@/lib/lead-finder/manage"
+import { addLead, addNote, bulk, deleteLead, giveLead, moveLead, NETWORKS, OTHERS, saveMessage, setContacts, setMyScore, takeLead, undoDecision, updateDetails, workProblem, type DetailFields, type Network } from "@/lib/lead-finder/manage"
+import { isSearchKind, startSearch, stopSearch } from "@/lib/lead-finder/searches"
 import { isStatus, parseScore, STATUSES, statusOf } from "@/lib/lead-finder/status"
 
 const PAGE = "/productivity/lead-finder"
@@ -131,6 +131,8 @@ const aiFailed = (error: unknown) => {
 export async function judgeOneAction(_: FormState, f: FormData): Promise<FormState> {
   const user = await requireFinder()
   if (!isLeadAiConfigured()) return { error: noAi }
+  const no = await workProblem(user, text(f, "id"))
+  if (no) return { error: no }
   try {
     const result = await judgeLead(text(f, "id"), undefined, userActor(user))
     return result.saved ? answer([], `AI says ${result.verdict}, ${result.score} out of 100.`) : { error: `The AI's answer didn't pass the checks, so nothing changed. ${result.why}` }
@@ -142,6 +144,8 @@ export async function judgeOneAction(_: FormState, f: FormData): Promise<FormSta
 export async function draftOneAction(_: FormState, f: FormData): Promise<FormState> {
   const user = await requireFinder()
   if (!isLeadAiConfigured()) return { error: noAi }
+  const no = await workProblem(user, text(f, "id"))
+  if (no) return { error: no }
   try {
     const result = await draftLead(text(f, "id"), undefined, userActor(user))
     return result.saved ? answer([], "The AI wrote a message. Check it before approving.") : { error: `The AI's draft didn't pass the checks, so nothing changed. ${result.why}` }
@@ -154,6 +158,8 @@ export async function draftOneAction(_: FormState, f: FormData): Promise<FormSta
 export async function emailFoundLead(_: FormState, f: FormData): Promise<FormState> {
   const user = await requireFinder()
   const id = text(f, "id")
+  const no = await workProblem(user, id)
+  if (no) return { error: no }
   const problems = await sendFoundLead(id, user.name)
   if (problems.length) return { error: problems.join(" ") }
   await logEvent({ actor: userActor(user), action: "lead_finder.email", entity: { type: "scout_lead", id } })
@@ -191,6 +197,8 @@ export async function bulkAction(_: FormState, f: FormData): Promise<FormState> 
     if (!isLeadAiConfigured()) return { error: noAi }
     if (ids.length > 20) return { error: "Judge at most 20 at a time, so the free AI allowance lasts. Use Find leads for bigger batches." }
     result = await bulk(ids, async (id) => {
+      const no = await workProblem(user, id)
+      if (no) return [no]
       try {
         const r = await judgeLead(id, undefined, userActor(user))
         return r.saved ? [] : ["The AI's answer didn't pass the checks"]
@@ -201,21 +209,37 @@ export async function bulkAction(_: FormState, f: FormData): Promise<FormState> 
     verb = `Judged ${plural(result.done)}`
   } else return { error: "Unknown action." }
   revalidatePath(PAGE)
-  const failed = result.failed.map((x) => `${x.count} couldn't: ${x.reason.replace(/\.$/, "")}`).join(". ")
+  const failed = result.failed.map((x) => (x.reason === OTHERS ? `${x.count} ${x.count === 1 ? "belongs" : "belong"} to someone else` : `${x.count} couldn't: ${x.reason.replace(/\.$/, "")}`)).join(". ")
   return result.done ? { ok: true, message: `${verb}.${failed ? ` ${failed}.` : ""}` } : { error: failed || "Nothing changed." }
 }
 
 // ─── Jobs and settings ──────────────────────────────────────────────────────
 
-export async function runFinderJob(f: FormData) {
+/** Starts the person's own search. Problems come back as a toast. */
+export async function startSearchAction(_: FormState, f: FormData): Promise<FormState> {
   const user = await requireFinder()
-  const name = f.get("job")
+  const kind = f.get("kind")
   const place = f.get("place")
-  const area = isArea(place) ? place : "karachi"
-  if (name === "stop") stopJob()
-  else if (isJob(name) && (name === "reddit" || name === "shops" || isLeadAiConfigured()) && startJob(name, user.name, area)) await log(user, "job.start", { name, ...(place ? { place: area } : {}) })
-  revalidatePath(PAGE)
-  redirect(backTo(f))
+  if (!isSearchKind(kind)) return { error: "Unknown search." }
+  return answer(await startSearch(user, kind, isArea(place) ? place : undefined), "Your search started. It runs in the background; you can keep working.")
+}
+
+export async function stopSearchAction(_: FormState, f: FormData): Promise<FormState> {
+  const user = await requireFinder()
+  return answer(await stopSearch(user, text(f, "id")), "Stopped.")
+}
+
+// ─── Owners ─────────────────────────────────────────────────────────────────
+
+export async function takeLeadAction(_: FormState, f: FormData): Promise<FormState> {
+  const user = await requireFinder()
+  return answer(await takeLead(user, text(f, "id")), "It's yours now.")
+}
+
+export async function giveLeadAction(_: FormState, f: FormData): Promise<FormState> {
+  const user = await requireFinder()
+  const to = await db.user.findUnique({ where: { id: text(f, "to") }, select: { name: true } })
+  return answer(await giveLead(user, text(f, "id"), text(f, "to")), `Handed to ${to?.name ?? "them"}.`)
 }
 
 export async function saveFinderSender(_: FormState, f: FormData): Promise<FormState> {

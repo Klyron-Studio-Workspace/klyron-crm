@@ -36,8 +36,9 @@ export function emailsOf(lead: FullLead) {
 
 /** Waiting to be judged by a batch run: checked, never judged. Newest posts first. */
 export const waitingWhere: Prisma.ScoutLeadWhereInput = { stage: "CHECKED", assessedAt: null }
-export const waitingLeads = (take: number, area?: AreaKey) =>
-  db.scoutLead.findMany({ where: { AND: [waitingWhere, { area }] }, orderBy: [{ kind: "desc" }, { postedAt: "desc" }, { confidence: "desc" }], take, select: { id: true, kind: true, name: true } })
+/** Leads the AI hasn't judged yet, optionally only one person's and one city's. */
+export const waitingLeads = (take: number, opts: { area?: AreaKey; ownerId?: string } = {}) =>
+  db.scoutLead.findMany({ where: { AND: [waitingWhere, { area: opts.area, ownerId: opts.ownerId }] }, orderBy: [{ kind: "desc" }, { postedAt: "desc" }, { confidence: "desc" }], take, select: { id: true, kind: true, name: true } })
 
 /** The saved text evidence may quote from. A post's own text is page 0, and so is a shop's own record when nothing was read about it yet. */
 export function evidencePages(lead: FullLead) {
@@ -139,7 +140,7 @@ export async function neverContact(id: string): Promise<string[]> {
 type NewPost = { network: string; url: string; author?: string | null; title: string; text: string; postedAt?: Date | null; source: string }
 
 /** Returns the new lead's ID, or null when it's a duplicate or its author is blocked. Throws when the link isn't a web address. */
-export async function addPost(p: NewPost, addedById: string | null = null): Promise<string | null> {
+export async function addPost(p: NewPost, by: { addedById?: string | null; ownerId?: string | null } = {}): Promise<string | null> {
   const author = p.author?.trim().replace(/^u\//, "").slice(0, 120) || null
   if (await isBlocked({ author: author && `${p.network}:${author}` })) return null
   const url = new URL(p.url)
@@ -150,7 +151,7 @@ export async function addPost(p: NewPost, addedById: string | null = null): Prom
   const key = sourceKey(url.href)
   if (await db.scoutLead.count({ where: { sourceKey: key } })) return null
   const lead = await db.scoutLead.create({
-    data: { kind: "POST", stage: "CHECKED", sourceKey: key, name: p.title.slice(0, 200), category: p.network, url: url.href, author, text: p.text.slice(0, 5000), postedAt: p.postedAt ?? null, source: p.source.slice(0, 120), addedById },
+    data: { kind: "POST", stage: "CHECKED", sourceKey: key, name: p.title.slice(0, 200), category: p.network, url: url.href, author, text: p.text.slice(0, 5000), postedAt: p.postedAt ?? null, source: p.source.slice(0, 120), addedById: by.addedById ?? null, ownerId: by.ownerId ?? null },
     select: { id: true },
   }).catch((error) => { if ((error as { code?: string }).code === "P2002") return null; throw error })
   return lead?.id ?? null
