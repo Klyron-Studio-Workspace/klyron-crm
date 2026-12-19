@@ -39,6 +39,9 @@ test("UK email goes only to confirmed companies at their own address", () => {
   assert.equal(emailRule("GB", null, "info@shop.co.uk").allowed, false)
   assert.equal(emailRule("GB", "01234567", "shop@gmail.com").allowed, false)
   for (const c of ["GB", "US"]) assert.match(footer("Kaarim", "Karachi", c), /marketing email from Klyron[\s\S]*reply "no"/)
+  assert.match(footer("Kaarim", "Karachi", "PK"), /Overture Maps/)
+  assert.doesNotMatch(footer("Kaarim", "Karachi", "PK", true), /Overture Maps/)
+  assert.match(footer("Kaarim", "Karachi", "PK", true), /public listing[\s\S]*reply "no"/)
 })
 
 test("shop drafts greet, say who is writing, and keep Pakistani payments in Pakistan", () => {

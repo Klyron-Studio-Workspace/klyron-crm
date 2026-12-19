@@ -9,6 +9,7 @@ import { dayKey } from "@/lib/format"
 import { formatMoney } from "@/lib/money"
 import { notify } from "@/lib/notifications"
 import { purgeOldFoundLeads } from "@/lib/lead-finder/leads"
+import { resumeSearches, tickSearches } from "@/lib/lead-finder/searches"
 
 const MINUTE = 60_000
 const ORPHAN_AGE_MS = 24 * 60 * MINUTE
@@ -105,4 +106,7 @@ export function startScheduler() {
   setInterval(safely("payment reminders", runPaymentReminders), 60 * MINUTE).unref()
   setTimeout(safely("payment reminders", runPaymentReminders), 30_000).unref()
   setTimeout(safely("reminders", runDueReminders), 5_000).unref()
+  // Lead finder searches carry on after a restart; paused ones wake when their time comes.
+  setTimeout(safely("lead finder searches", resumeSearches), 10_000).unref()
+  setInterval(safely("lead finder searches", tickSearches), MINUTE).unref()
 }
