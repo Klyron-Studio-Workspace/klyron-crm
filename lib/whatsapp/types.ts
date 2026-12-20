@@ -2,9 +2,14 @@
 
 export type WaStatus = "off" | "connecting" | "qr" | "open"
 
-export type WaStateDTO = { status: WaStatus; qr: string | null; me: string | null }
+/** `error`: why the last link attempt was refused (e.g. the number is already linked elsewhere). */
+export type WaStateDTO = { status: WaStatus; qr: string | null; me: string | null; error: string | null }
+
+export type WaAccountDTO = { id: string; kind: "COMPANY" | "PERSONAL"; label: string; phone: string | null; state: WaStateDTO; canManage: boolean }
 
 export type WaChatDTO = {
+  id: string
+  accountId: string
   jid: string
   name: string
   phone: string | null
@@ -16,8 +21,10 @@ export type WaChatDTO = {
 
 export type WaMessageDTO = {
   id: string
-  chatJid: string
+  chatId: string
   fromMe: boolean
+  /** Team member who sent it from the CRM. */
+  sentBy: string | null
   senderName: string | null
   body: string | null
   type: string

@@ -1,0 +1,58 @@
+/**
+ * Database test for WhatsApp privacy: the same contact in the company account and in a personal
+ * account are two separate chats, and nobody reaches a personal chat but its owner.
+ * Uses the local database from .env; everything it creates is removed after.
+ *
+ *   npm run test:wa
+ */
+import assert from "node:assert/strict"
+
+process.loadEnvFile(".env")
+
+const { db } = await import("@/lib/db")
+const { COMPANY_ACCOUNT_ID } = await import("@/lib/whatsapp/access")
+const { findChatByPhone, ingestMessages, listChats, requireChat } = await import("@/lib/whatsapp/store")
+
+const PREFIX = "wa-isolation-test-"
+const JID = "923001234567@s.whatsapp.net"
+const createdCompany = !(await db.waAccount.findUnique({ where: { id: COMPANY_ACCOUNT_ID } }))
+
+async function clean() {
+  await db.waAccount.deleteMany({ where: { user: { email: { startsWith: PREFIX } } } })
+  if (createdCompany) await db.waAccount.deleteMany({ where: { id: COMPANY_ACCOUNT_ID } })
+  else await db.waChat.deleteMany({ where: { accountId: COMPANY_ACCOUNT_ID, jid: JID, messages: { every: { waId: { startsWith: PREFIX } } } } })
+  await db.user.deleteMany({ where: { email: { startsWith: PREFIX } } })
+}
+
+const user = (name: string, role: "OWNER" | "MEMBER") =>
+  db.user.create({ data: { email: `${PREFIX}${name}@example.test`, name, role, passwordHash: "x" } })
+
+try {
+  await clean()
+  const [userA, userB, owner] = await Promise.all([user("a", "MEMBER"), user("b", "MEMBER"), user("owner", "OWNER")])
+  if (createdCompany) await db.waAccount.create({ data: { id: COMPANY_ACCOUNT_ID, kind: "COMPANY" } })
+  const a = await db.waAccount.create({ data: { kind: "PERSONAL", userId: userA.id } })
+  const b = await db.waAccount.create({ data: { kind: "PERSONAL", userId: userB.id } })
+
+  const message = (id: string) => ({ key: { remoteJid: JID, id: PREFIX + id, fromMe: false }, message: { conversation: "hello" }, messageTimestamp: Math.floor(Date.now() / 1000), pushName: "Test" })
+  await ingestMessages(COMPANY_ACCOUNT_ID, [message("1")] as never, { live: false, countUnread: true })
+  await ingestMessages(a.id, [message("1")] as never, { live: false, countUnread: true })
+
+  const companyChats = (await listChats(COMPANY_ACCOUNT_ID)).filter((c) => c.jid === JID)
+  const chatsA = await listChats(a.id)
+  assert.equal(companyChats.length, 1, "company has the chat")
+  assert.equal(chatsA.length, 1, "A has the chat")
+  assert.notEqual(chatsA[0].id, companyChats[0].id, "same contact, two separate chats")
+  assert.equal((await listChats(b.id)).length, 0, "B sees nothing")
+  assert.equal(await findChatByPhone("03001234567", [b.id]), null, "phone search stays inside B's accounts")
+
+  await assert.rejects(requireChat(userB, chatsA[0].id), /Chat not found\./, "B can't open A's chat")
+  await assert.rejects(requireChat(owner, chatsA[0].id), /Chat not found\./, "an Owner can't open A's chat")
+  await assert.rejects(requireChat({ ...userA, status: "DISABLED" }, chatsA[0].id), /Chat not found\./, "an inactive owner can't either")
+  assert.equal((await requireChat(userA, chatsA[0].id)).id, chatsA[0].id, "A opens their own chat")
+  assert.equal((await requireChat(userB, companyChats[0].id)).id, companyChats[0].id, "B opens the company chat")
+  console.log("ok: company and personal chats stay apart")
+} finally {
+  await clean()
+  await db.$disconnect()
+}
