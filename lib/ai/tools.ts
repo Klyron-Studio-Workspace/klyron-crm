@@ -30,7 +30,7 @@ import { teamTools } from "@/lib/mcp/team"
 import { toDateOnly } from "@/lib/format"
 import { sendChatVoiceNote } from "@/lib/voice/send"
 import { MAX_SPEECH_CHARS, VOICES, voiceIds, type VoiceId } from "@/lib/voice/tts"
-import { chatTranscript, listChats } from "@/lib/whatsapp/store"
+import { chatTranscript, listChats, requireChat, waAccountsFor } from "@/lib/whatsapp/store"
 
 /** A tool the assistant can call. `approval` tools wait for the person to press Approve. */
 export type AiTool = Tool & { approval?: boolean; ownerOnly?: boolean; whatsapp?: boolean }
@@ -324,51 +324,52 @@ const extraTools: AiTool[] = [
     },
   },
 
-  // WhatsApp (Owner only, and only when "AI access to WhatsApp" is on)
+  // WhatsApp (any team user, only when "AI access to WhatsApp" is on, and only in accounts they may use)
   {
     name: "whatsapp_search_chats",
-    description: "Find WhatsApp chats by contact name or phone number, newest first. Empty query lists recent chats.",
-    ownerOnly: true,
+    description: "Find WhatsApp chats by contact name or phone number, newest first, in the company WhatsApp and your personal WhatsApp. Empty query lists recent chats. `account` limits it to one.",
     whatsapp: true,
-    inputSchema: schema.object({ query: schema.string() }),
-    run: async (_user, input) => {
-      const v = z.object({ query: z.string().max(100).default("") }).parse(input)
-      return (await listChats(v.query, 25)).map((c) => ({ jid: c.jid, name: c.name, phone: c.phone, isGroup: c.isGroup, unread: c.unread, lastMessageAt: c.lastMessageAt, lastPreview: c.lastPreview }))
+    inputSchema: schema.object({ query: schema.string(), account: { type: "string", enum: ["company", "personal"] } }),
+    run: async (user, input) => {
+      const v = z.object({ query: z.string().max(100).default(""), account: z.enum(["company", "personal"]).optional() }).parse(input)
+      const accounts = (await waAccountsFor(user)).filter((a) => !v.account || (a.kind === "COMPANY" ? "company" : "personal") === v.account)
+      const chats = (await Promise.all(accounts.map(async (a) => (await listChats(a.id, v.query, 25)).map((c) => ({ ...c, account: a.kind === "COMPANY" ? "company" : "personal" })))))
+        .flat()
+        .sort((x, y) => (y.lastMessageAt ? new Date(y.lastMessageAt).getTime() : 0) - (x.lastMessageAt ? new Date(x.lastMessageAt).getTime() : 0))
+        .slice(0, 25)
+      return chats.map((c) => ({ id: c.id, account: c.account, name: c.name, phone: c.phone, isGroup: c.isGroup, unread: c.unread, lastMessageAt: c.lastMessageAt, lastPreview: c.lastPreview }))
     },
   },
   {
     name: "whatsapp_read_chat",
-    description: "Read the latest messages of a WhatsApp chat (by jid from whatsapp_search_chats), oldest first.",
-    ownerOnly: true,
+    description: "Read the latest messages of a WhatsApp chat (by chatId from whatsapp_search_chats), oldest first.",
     whatsapp: true,
-    inputSchema: schema.object({ jid: schema.string(), limit: schema.limit(200) }, ["jid"]),
-    run: async (_user, input) => {
-      const v = z.object({ jid: z.string().max(100), limit: limit(200, 60) }).parse(input)
-      const chat = await chatTranscript(v.jid, v.limit)
+    inputSchema: schema.object({ chatId: schema.string(), limit: schema.limit(200) }, ["chatId"]),
+    run: async (user, input) => {
+      const v = z.object({ chatId: z.string().max(100), limit: limit(200, 60) }).parse(input)
+      const chat = await requireChat(user, v.chatId).catch(() => null)
       if (!chat) throw new ToolError("WhatsApp chat not found.")
-      return chat
+      return chatTranscript(chat.id, v.limit)
     },
   },
   {
     name: "whatsapp_send",
-    description: "Send a WhatsApp text message in a chat (by jid), from the linked WhatsApp account.",
-    ownerOnly: true,
+    description: "Send a WhatsApp text message in a chat (by chatId), from the account that chat belongs to.",
     whatsapp: true,
-    inputSchema: schema.object({ jid: schema.string(), text: schema.string(undefined, { maxLength: 4096 }) }, ["jid", "text"]),
+    inputSchema: schema.object({ chatId: schema.string(), text: schema.string(undefined, { maxLength: 4096 }) }, ["chatId", "text"]),
     run: async (_user, input) => {
-      const v = z.object({ jid: z.string().max(100), text: z.string().min(1).max(4096) }).parse(input)
-      return run(() => sendWhatsApp(v.jid, v.text))
+      const v = z.object({ chatId: z.string().max(100), text: z.string().min(1).max(4096) }).parse(input)
+      return run(() => sendWhatsApp(v.chatId, v.text))
     },
   },
   {
     name: "whatsapp_send_voice",
-    description: "Speak text with the CRM's own voice model and send it as a WhatsApp voice note in a chat (by jid). Takes a few seconds per sentence.",
-    ownerOnly: true,
+    description: "Speak text with the CRM's own voice model and send it as a WhatsApp voice note in a chat (by chatId), from the account that chat belongs to. Takes a few seconds per sentence.",
     whatsapp: true,
-    inputSchema: schema.object({ jid: schema.string(), text: speechSchema, voice: voiceSchema }, ["jid", "text"]),
+    inputSchema: schema.object({ chatId: schema.string(), text: speechSchema, voice: voiceSchema }, ["chatId", "text"]),
     run: async (_user, input) => {
-      const v = z.object({ jid: z.string().max(100), text: z.string().trim().min(1).max(MAX_SPEECH_CHARS), voice }).parse(input)
-      const result = await sendWhatsAppVoice(v.jid, v.text, v.voice)
+      const v = z.object({ chatId: z.string().max(100), text: z.string().trim().min(1).max(MAX_SPEECH_CHARS), voice }).parse(input)
+      const result = await sendWhatsAppVoice(v.chatId, v.text, v.voice)
       if (!result.ok) throw new ToolError(result.error)
       return { sent: true, seconds: result.seconds }
     },
@@ -386,7 +387,7 @@ const sharedWithMcp = new Set([
 export const mcpSharedTools = () => extraTools.filter((tool) => sharedWithMcp.has(tool.name))
 
 export async function allowedTools(user: CurrentUser, all: AiTool[]): Promise<AiTool[]> {
-  const whatsappOn = user.role === "OWNER" && (await getOrgSettings()).whatsappAiContext
+  const whatsappOn = user.role !== "CLIENT" && (await getOrgSettings()).whatsappAiContext
   const allowed = await Promise.all(
     all.map(async (tool) => {
       if (tool.ownerOnly && user.role !== "OWNER") return false

@@ -12,10 +12,12 @@ process.loadEnvFile(".env")
 const { db } = await import("@/lib/db")
 const { COMPANY_ACCOUNT_ID } = await import("@/lib/whatsapp/access")
 const { canReadFile } = await import("@/lib/files/access")
+const { whatsappContextFor } = await import("@/lib/whatsapp/ai")
 const { findChatByPhone, ingestMessages, listChats, phoneTakenMessage, requireChat } = await import("@/lib/whatsapp/store")
 
 const PREFIX = "wa-isolation-test-"
 const JID = "923001234567@s.whatsapp.net"
+const aiWasOn = (await db.orgSettings.upsert({ where: { id: "org" }, create: { id: "org" }, update: {} })).whatsappAiContext
 const createdCompany = !(await db.waAccount.findUnique({ where: { id: COMPANY_ACCOUNT_ID } }))
 
 async function clean() {
@@ -23,6 +25,7 @@ async function clean() {
   if (createdCompany) await db.waAccount.deleteMany({ where: { id: COMPANY_ACCOUNT_ID } })
   else await db.waChat.deleteMany({ where: { accountId: COMPANY_ACCOUNT_ID, jid: JID, messages: { every: { waId: { startsWith: PREFIX } } } } })
   await db.user.deleteMany({ where: { email: { startsWith: PREFIX } } })
+  await db.orgSettings.update({ where: { id: "org" }, data: { whatsappAiContext: aiWasOn } })
 }
 
 const user = (name: string, role: "OWNER" | "MEMBER") =>
@@ -36,8 +39,11 @@ try {
   const b = await db.waAccount.create({ data: { kind: "PERSONAL", userId: userB.id } })
 
   const message = (id: string) => ({ key: { remoteJid: JID, id: PREFIX + id, fromMe: false }, message: { conversation: "hello" }, messageTimestamp: Math.floor(Date.now() / 1000), pushName: "Test" })
-  await ingestMessages(COMPANY_ACCOUNT_ID, [message("1")] as never, { live: false, countUnread: true })
   await ingestMessages(a.id, [message("1")] as never, { live: false, countUnread: true })
+  await db.orgSettings.update({ where: { id: "org" }, data: { whatsappAiContext: true } })
+  assert.equal(await whatsappContextFor(userB, "+92 300 1234567"), null, "lead insights for B don't read A's personal chat")
+  assert.match((await whatsappContextFor(userA, "+92 300 1234567")) ?? "", /hello/, "A's lead insights do")
+  await ingestMessages(COMPANY_ACCOUNT_ID, [message("1")] as never, { live: false, countUnread: true })
 
   const companyChats = (await listChats(COMPANY_ACCOUNT_ID)).filter((c) => c.jid === JID)
   const chatsA = await listChats(a.id)

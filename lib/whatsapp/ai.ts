@@ -4,7 +4,8 @@ import Groq from "groq-sdk"
 
 import { allowAiRequest } from "@/lib/ai/rate-limit"
 import { getOrgSettings } from "@/lib/leads/queries"
-import { chatTranscript, findChatByPhone } from "@/lib/whatsapp/store"
+import type { WaPerson } from "@/lib/whatsapp/access"
+import { chatTranscript, findChatByPhone, waAccountsFor } from "@/lib/whatsapp/store"
 
 let client: Groq | null = null
 const groq = () => (client ??= new Groq({ apiKey: process.env.GROQ_API_KEY }))
@@ -46,10 +47,10 @@ export async function askAboutChat(userId: string, chatId: string, mode: keyof t
   }
 }
 
-/** Recent WhatsApp messages with this phone number, for lead insights. Null when AI access is off or there's no chat. */
-export async function whatsappContextFor(phone: string | null | undefined) {
+/** Recent WhatsApp messages with this phone number in the accounts this user may use, for lead insights. Null when AI access is off or there's no chat. */
+export async function whatsappContextFor(user: WaPerson, phone: string | null | undefined) {
   if (!(await getOrgSettings()).whatsappAiContext) return null
-  const chat = await findChatByPhone(phone)
+  const chat = await findChatByPhone(phone, (await waAccountsFor(user)).map((a) => a.id))
   if (!chat) return null
-  return (await chatTranscript(chat.jid, 40))?.transcript ?? null
+  return (await chatTranscript(chat.id, 40))?.transcript ?? null
 }
