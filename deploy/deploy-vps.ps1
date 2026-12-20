@@ -28,7 +28,7 @@ ssh $Vps "tar -xzf /tmp/klyron-crm.tar.gz -C $App && rm /tmp/klyron-crm.tar.gz"
 Write-Host "==> [4/5] Install, migrate, build" -ForegroundColor Cyan
 # Full npm ci: the build needs tailwind/typescript and migrations need the prisma CLI (devDeps).
 # nice/ionice: the build yields CPU and disk to MEPF so its response times are not hit.
-ssh $Vps "cd $App && nice -n 19 ionice -c3 npm ci && npm run db:deploy && NODE_OPTIONS=--max-old-space-size=2048 nice -n 19 ionice -c3 npm run build"
+ssh $Vps "cd $App && nice -n 19 ionice -c3 npm ci && npm run db:deploy && node scripts/whatsapp-reset.mjs && NODE_OPTIONS=--max-old-space-size=2048 nice -n 19 ionice -c3 npm run build"
 if ($LASTEXITCODE -ne 0) { Write-Host "Build failed; the running CRM (if any) was not restarted." -ForegroundColor Red; exit 1 }
 
 Write-Host "==> [5/5] Start / restart CRM in PM2 (only klyron-* apps)" -ForegroundColor Cyan
