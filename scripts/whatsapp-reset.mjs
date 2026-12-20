@@ -14,7 +14,7 @@ for (const f of [".env", ".env.local"]) {
 const ROOT = path.resolve(import.meta.dirname, "..")
 const AUTH_DIR = path.resolve(ROOT, process.env.WHATSAPP_AUTH_DIR || "storage/whatsapp-auth")
 const UPLOAD_DIR = path.resolve(ROOT, process.env.UPLOAD_DIR || "storage/uploads")
-const OLD_LOGIN = /^(creds\.json|(app-state|pre-key|session|sender-key)-.+)$/
+const OLD_LOGIN = /^(creds\.json|(app-state|pre-key|session|sender-key|lid-mapping|device-list|tctoken)-.+)$/
 
 let files = 0
 
