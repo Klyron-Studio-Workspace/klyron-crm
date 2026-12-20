@@ -37,4 +37,4 @@ export type WaMessageDTO = {
 /** WhatsApp only allows editing your own messages for about 15 minutes. */
 export const WA_EDIT_WINDOW_MS = 15 * 60 * 1000
 
-export const waChatHref = (jid: string) => `/chat/whatsapp/${encodeURIComponent(jid)}`
+export const waChatHref = (chatId: string) => `/chat/whatsapp/${encodeURIComponent(chatId)}`
