@@ -3,17 +3,18 @@ import { Readable } from "node:stream"
 import { getCurrentUser } from "@/lib/auth/dal"
 import { db } from "@/lib/db"
 import { kindFor, newStorageKey, processImage, writeUpload } from "@/lib/files/storage"
+import { canUseAccount } from "@/lib/whatsapp/access"
 import { downloadMedia } from "@/lib/whatsapp/client"
 import { labelFor } from "@/lib/whatsapp/store"
 
 // One download per message at a time, even if the page asks twice.
 const inflight = new Map<string, Promise<string | null>>()
 
-async function cacheMedia(messageId: string, m: { raw: string; mediaMime: string; mediaName: string | null; type: string }) {
+async function cacheMedia(messageId: string, accountId: string, m: { raw: string; mediaMime: string; mediaName: string | null; type: string }) {
   const name = m.mediaName ?? `${labelFor(m.type)}.${m.mediaMime.split("/")[1]?.replace(/[^a-z0-9]/gi, "") || "bin"}`
   const storageKey = newStorageKey(name)
   try {
-    const stream = await downloadMedia(m.raw)
+    const stream = await downloadMedia(accountId, m.raw)
     const size = await writeUpload(Readable.toWeb(stream) as ReadableStream<Uint8Array>, storageKey)
     const kind = kindFor(m.mediaMime)
     const image = kind === "IMAGE" ? await processImage(storageKey) : null
@@ -28,6 +29,7 @@ async function cacheMedia(messageId: string, m: { raw: string; mediaMime: string
         height: image?.height ?? null,
         hasThumbnail: Boolean(image),
         whatsapp: true,
+        waAccountId: accountId,
       },
     })
     await db.waMessage.update({ where: { id: messageId }, data: { fileId: file.id } })
@@ -45,17 +47,21 @@ async function cacheMedia(messageId: string, m: { raw: string; mediaMime: string
  */
 export async function GET(request: Request, { params }: RouteContext<"/api/whatsapp/media/[id]">) {
   const user = await getCurrentUser()
-  if (!user || user.role !== "OWNER") return new Response("Not found", { status: 404 })
+  if (!user) return new Response("Not found", { status: 404 })
   const { id } = await params
-  const m = await db.waMessage.findUnique({ where: { id }, select: { fileId: true, raw: true, mediaMime: true, mediaName: true, type: true, deletedAt: true } })
-  if (!m || m.deletedAt || !m.mediaMime) return new Response("Not found", { status: 404 })
+  const m = await db.waMessage.findUnique({
+    where: { id },
+    select: { fileId: true, raw: true, mediaMime: true, mediaName: true, type: true, deletedAt: true, chat: { select: { account: true } } },
+  })
+  // Same rule as requireChat: someone who can't use the account gets a plain 404.
+  if (!m || m.deletedAt || !m.mediaMime || !canUseAccount(user, m.chat.account)) return new Response("Not found", { status: 404 })
 
   let fileId = m.fileId
   if (!fileId) {
     if (!m.raw) return new Response("Not found", { status: 404 })
     let pending = inflight.get(id)
     if (!pending) {
-      pending = cacheMedia(id, { raw: m.raw, mediaMime: m.mediaMime, mediaName: m.mediaName, type: m.type }).finally(() => inflight.delete(id))
+      pending = cacheMedia(id, m.chat.account.id, { raw: m.raw, mediaMime: m.mediaMime, mediaName: m.mediaName, type: m.type }).finally(() => inflight.delete(id))
       inflight.set(id, pending)
     }
     fileId = await pending

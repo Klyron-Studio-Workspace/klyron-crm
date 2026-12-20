@@ -11,7 +11,7 @@ import { newStorageKey, pathFor } from "@/lib/files/storage"
 import { speak, type VoiceId, type VoiceNote } from "@/lib/voice/tts"
 
 /** Saves a generated voice note as a file record (Ogg/Opus, with duration and waveform for the player). */
-export async function storeVoiceNote(note: VoiceNote, data: { uploadedById: string; channelId?: string; whatsapp?: boolean }) {
+export async function storeVoiceNote(note: VoiceNote, data: { uploadedById: string; channelId?: string; waAccountId?: string }) {
   const name = `Voice message ${new Date().toISOString().slice(0, 16).replace("T", " ")}.ogg`
   const storageKey = newStorageKey(name)
   const target = pathFor(storageKey)
@@ -29,7 +29,8 @@ export async function storeVoiceNote(note: VoiceNote, data: { uploadedById: stri
       waveform: note.waveform,
       uploadedById: data.uploadedById,
       channelId: data.channelId ?? null,
-      whatsapp: data.whatsapp ?? false,
+      whatsapp: Boolean(data.waAccountId),
+      waAccountId: data.waAccountId ?? null,
     },
   })
 }

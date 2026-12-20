@@ -11,6 +11,7 @@ process.loadEnvFile(".env")
 
 const { db } = await import("@/lib/db")
 const { COMPANY_ACCOUNT_ID } = await import("@/lib/whatsapp/access")
+const { canReadFile } = await import("@/lib/files/access")
 const { findChatByPhone, ingestMessages, listChats, phoneTakenMessage, requireChat } = await import("@/lib/whatsapp/store")
 
 const PREFIX = "wa-isolation-test-"
@@ -54,6 +55,12 @@ try {
   await db.waAccount.update({ where: { id: a.id }, data: { phone: "+923009999999" } })
   assert.equal(await phoneTakenMessage(b.id, "+923009999999", () => false), null, "an unlinked account with the number doesn't block it")
   assert.match((await phoneTakenMessage(b.id, "+92 300 9999999", (id) => id === a.id)) ?? "", /already linked as a's personal WhatsApp\./, "a live link does")
+
+  const file = await db.storedFile.create({ data: { storageKey: `${PREFIX}file`, name: "photo.jpg", mimeType: "image/jpeg", size: BigInt(1), kind: "IMAGE", whatsapp: true, waAccountId: a.id } })
+  const asUser = (u: typeof userA) => ({ ...u, title: null, clientId: null, sessionId: "test" })
+  assert.equal(await canReadFile(asUser(userB), file), false, "B can't read a file from A's account")
+  assert.equal(await canReadFile(asUser(owner), file), false, "an Owner can't either")
+  assert.equal(await canReadFile(asUser(userA), file), true, "A reads their own file")
   console.log("ok: company and personal chats stay apart")
 } finally {
   await clean()
