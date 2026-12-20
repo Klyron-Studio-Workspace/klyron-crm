@@ -60,6 +60,17 @@ export async function waAccountsFor(user: WaPerson): Promise<WaAccountDTO[]> {
     .map((a) => ({ id: a.id, kind: a.kind, label: accountLabel({ ...a, ownerName: a.user?.name }), phone: a.phone, state: stateOf(a.id), canManage: canManageAccount(user, a) }))
 }
 
+/**
+ * The refusal message when this phone is live on another account, else null. Only accounts that are
+ * linked right now count (`isLinked`): an unlinked account keeps its old phone, but must not block it.
+ */
+export async function phoneTakenMessage(accountId: string, phone: string, isLinked: (accountId: string) => boolean) {
+  const digits = (p: string | null) => p?.replace(/\D/g, "") ?? ""
+  const others = await db.waAccount.findMany({ where: { id: { not: accountId }, phone: { not: null } }, include: { user: { select: { name: true } } } })
+  const taken = others.find((a) => digits(a.phone) === digits(phone) && isLinked(a.id))
+  return taken ? `This number is already linked as ${accountLabel({ ...taken, ownerName: taken.user?.name })}.` : null
+}
+
 /** A chat the user may open, with its account. Anything else is "Chat not found.", so ids reveal nothing. */
 export async function requireChat(user: WaPerson, chatId: string): Promise<WaChat & { account: WaAccount }> {
   const chat = await db.waChat.findUnique({ where: { id: chatId }, include: { account: true } })

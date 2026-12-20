@@ -21,8 +21,7 @@ import makeWASocket, {
 
 import { db } from "@/lib/db"
 import { deleteStored } from "@/lib/files/storage"
-import { accountLabel } from "@/lib/whatsapp/access"
-import { applyChats, applyContacts, applyEdit, applyRevoke, chatJidOf, ingestMessages, phoneOf, publishToAccount } from "@/lib/whatsapp/store"
+import { applyChats, applyContacts, applyEdit, applyRevoke, chatJidOf, ingestMessages, phoneOf, phoneTakenMessage, publishToAccount } from "@/lib/whatsapp/store"
 import type { WaStateDTO } from "@/lib/whatsapp/types"
 
 /** Linked-device logins (keys), one folder per account. Losing one only means scanning the QR code again. */
@@ -69,9 +68,8 @@ const digits = (phone: string | null) => phone?.replace(/\D/g, "") ?? ""
  * otherwise saves it, first wiping this account's chats and files if it was linked to a different number.
  */
 async function claimPhone(accountId: string, phone: string): Promise<string | null> {
-  const others = await db.waAccount.findMany({ where: { id: { not: accountId }, phone: { not: null } }, include: { user: { select: { name: true } } } })
-  const taken = others.find((a) => digits(a.phone) === digits(phone))
-  if (taken) return `This number is already linked as ${accountLabel({ ...taken, ownerName: taken.user?.name })}.`
+  const refused = await phoneTakenMessage(accountId, phone, hasSavedLogin)
+  if (refused) return refused
 
   const account = await db.waAccount.findUniqueOrThrow({ where: { id: accountId } })
   if (account.phone && digits(account.phone) !== digits(phone)) {
