@@ -10,6 +10,7 @@ import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { useToast } from "@/components/ui/toast"
 import { askAiAboutWhatsApp } from "@/lib/actions/whatsapp"
+import { COMPANY_ACCOUNT_ID } from "@/lib/whatsapp/access"
 import type { WaChatDTO, WaMessageDTO } from "@/lib/whatsapp/types"
 
 type WaConversationProps = {
@@ -28,12 +29,12 @@ function WaConversation({ chat, initialMessages, initialHasMore, initiallyConnec
   const [asking, startAsking] = React.useTransition()
 
   useRealtime((event) => {
-    if (event.type === "wa.state") setConnected(event.state.status === "open")
+    if (event.type === "wa.state" && event.accountId === chat.accountId) setConnected(event.state.status === "open")
   })
 
   function ask(mode: "summary" | "reply") {
     startAsking(async () => {
-      const result = await askAiAboutWhatsApp(chat.jid, mode)
+      const result = await askAiAboutWhatsApp(chat.id, mode)
       if (!result.ok) toast.add({ type: "error", title: "AI couldn't help with this chat", description: result.error })
       else if (mode === "summary") setSummary(result.text)
       else setDraftRequest({ text: result.text, at: Date.now() })
@@ -64,9 +65,11 @@ function WaConversation({ chat, initialMessages, initialHasMore, initiallyConnec
       </header>
 
       <WaThread
-        key={chat.jid}
-        chatJid={chat.jid}
+        key={chat.id}
+        chatId={chat.id}
+        accountId={chat.accountId}
         isGroup={chat.isGroup}
+        showSender={chat.accountId === COMPANY_ACCOUNT_ID}
         initialMessages={initialMessages}
         initialHasMore={initialHasMore}
         connected={connected}

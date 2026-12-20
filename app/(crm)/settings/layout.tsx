@@ -23,12 +23,8 @@ export default async function SettingsLayout({ children }: LayoutProps<"/setting
       : []),
     ...(settingsWrite && financeWrite ? [{ href: "/settings/billing", label: "Billing" }] : []),
     ...(team ? [{ href: "/settings/team", label: "Team" }] : []),
-    ...(user.role === "OWNER"
-      ? [
-          { href: "/settings/permissions", label: "Permissions" },
-          { href: "/settings/whatsapp", label: "WhatsApp" },
-        ]
-      : []),
+    ...(user.role === "OWNER" ? [{ href: "/settings/permissions", label: "Permissions" }] : []),
+    { href: "/settings/whatsapp", label: "WhatsApp" },
     { href: "/settings/mcp", label: "MCP" },
     { href: "/settings/security", label: "Security" },
     ...(audit ? [{ href: "/settings/audit", label: "Audit log" }] : []),

@@ -66,6 +66,8 @@ model User {
   channelMembership     ChannelMember[]
   messages              Message[]
   filesUploaded         StoredFile[]
+  waAccount             WaAccount?
+  waMessagesSent        WaMessage[]
   notifications         Notification[]
   channelsCreated       Channel[]           @relation("ChannelCreator")
   proposalsCreated      Proposal[]
@@ -596,42 +598,45 @@ enum FileKind {
 
 /// A file on local disk (UPLOAD_DIR). The disk path comes from storageKey, never from user input.
 model StoredFile {
-  id               String   @id @default(cuid())
-  storageKey       String   @unique @db.VarChar(120)
-  name             String   @db.VarChar(255)
-  mimeType         String   @db.VarChar(120)
+  id               String     @id @default(cuid())
+  storageKey       String     @unique @db.VarChar(120)
+  name             String     @db.VarChar(255)
+  mimeType         String     @db.VarChar(120)
   size             BigInt
   kind             FileKind
   width            Int?
   height           Int?
   /// A smaller WebP preview for images, stored next to the original.
-  hasThumbnail     Boolean  @default(false)
+  hasThumbnail     Boolean    @default(false)
   /// Voice notes recorded in chat: shown as a player with a waveform.
-  voiceNote        Boolean  @default(false)
+  voiceNote        Boolean    @default(false)
   durationMs       Int?
   /// ~48 bar heights (0-100) for the voice note waveform.
   waveform         Json?
   uploadedById     String?
-  uploadedBy       User?    @relation(fields: [uploadedById], references: [id], onDelete: SetNull)
+  uploadedBy       User?      @relation(fields: [uploadedById], references: [id], onDelete: SetNull)
   clientId         String?
-  client           Client?  @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  client           Client?    @relation(fields: [clientId], references: [id], onDelete: Cascade)
   projectId        String?
-  project          Project? @relation(fields: [projectId], references: [id], onDelete: SetNull)
+  project          Project?   @relation(fields: [projectId], references: [id], onDelete: SetNull)
   channelId        String?
-  channel          Channel? @relation(fields: [channelId], references: [id], onDelete: Cascade)
+  channel          Channel?   @relation(fields: [channelId], references: [id], onDelete: Cascade)
   messageId        String?
-  message          Message? @relation(fields: [messageId], references: [id], onDelete: Cascade)
+  message          Message?   @relation(fields: [messageId], references: [id], onDelete: Cascade)
   /// Visible in the client portal. Files posted in a client's chat are always shared.
-  sharedWithClient Boolean  @default(false)
+  sharedWithClient Boolean    @default(false)
   /// Company document vault (internal, not tied to a client).
-  company          Boolean  @default(false)
+  company          Boolean    @default(false)
   /// Optional folder in the company vault, e.g. "Contracts".
-  folder           String?  @db.VarChar(80)
+  folder           String?    @db.VarChar(80)
   /// Company file visible to Owners and Admins only.
-  restricted       Boolean  @default(false)
+  restricted       Boolean    @default(false)
   /// Media downloaded from the linked WhatsApp account. Owners only.
-  whatsapp         Boolean  @default(false)
-  createdAt        DateTime @default(now())
+  whatsapp         Boolean    @default(false)
+  /// Which WhatsApp account the media belongs to (null for non-WhatsApp files).
+  waAccountId      String?
+  waAccount        WaAccount? @relation(fields: [waAccountId], references: [id], onDelete: Cascade)
+  createdAt        DateTime   @default(now())
 
   emailAttachments EmailAttachment[]
   waMessage        WaMessage?
@@ -1097,11 +1102,36 @@ model EmailAttachment {
   @@map("email_attachment")
 }
 
-// ─── WhatsApp (linked device, Owner only) ───────────────────────────────────
+// ─── WhatsApp (one personal account per person + one shared company account) ─
 
-/// A WhatsApp conversation from the linked account. jid is WhatsApp's chat id.
+enum WaAccountKind {
+  COMPANY
+  PERSONAL
+}
+
+/// A linked WhatsApp number. The company account has the fixed id "company".
+model WaAccount {
+  id        String        @id @default(cuid())
+  kind      WaAccountKind
+  /// Owner of a PERSONAL account; null for COMPANY. Deleting the user deletes their WhatsApp data.
+  userId    String?       @unique
+  user      User?         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  /// The linked number ("+92..."), set when connected.
+  phone     String?       @db.VarChar(32)
+  createdAt DateTime      @default(now())
+  linkedAt  DateTime?
+  chats     WaChat[]
+  files     StoredFile[]
+
+  @@map("wa_account")
+}
+
+/// A WhatsApp conversation of one account. jid is WhatsApp's chat id.
 model WaChat {
-  jid           String      @id @db.VarChar(100)
+  id            String      @id @default(cuid())
+  accountId     String
+  account       WaAccount   @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  jid           String      @db.VarChar(100)
   name          String?     @db.VarChar(255)
   /// Digits only, for matching leads and clients. Null for groups and hidden numbers.
   phone         String?     @db.VarChar(32)
@@ -1111,18 +1141,22 @@ model WaChat {
   lastPreview   String?     @db.VarChar(255)
   messages      WaMessage[]
 
-  @@index([lastMessageAt])
-  @@index([phone])
+  @@unique([accountId, jid])
+  @@index([accountId, lastMessageAt])
+  @@index([accountId, phone])
   @@map("wa_chat")
 }
 
 model WaMessage {
   id         String      @id @default(cuid())
-  chatJid    String      @db.VarChar(100)
-  chat       WaChat      @relation(fields: [chatJid], references: [jid], onDelete: Cascade)
+  chatId     String
+  chat       WaChat      @relation(fields: [chatId], references: [id], onDelete: Cascade)
   /// WhatsApp's message id (unique within a chat).
   waId       String      @db.VarChar(128)
   fromMe     Boolean
+  /// Team member who sent it from the CRM. Null for received messages and ones sent from the phone.
+  sentById   String?
+  sentBy     User?       @relation(fields: [sentById], references: [id], onDelete: SetNull)
   /// Group messages: who wrote it.
   senderJid  String?     @db.VarChar(100)
   senderName String?     @db.VarChar(255)
@@ -1140,8 +1174,8 @@ model WaMessage {
   editedAt   DateTime?
   deletedAt  DateTime?
 
-  @@unique([chatJid, waId])
-  @@index([chatJid, sentAt])
+  @@unique([chatId, waId])
+  @@index([chatId, sentAt])
   @@map("wa_message")
 }
 

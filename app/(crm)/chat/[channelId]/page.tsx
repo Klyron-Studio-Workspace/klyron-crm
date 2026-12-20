@@ -15,6 +15,8 @@ import { findAccessibleChannel } from "@/lib/chat/access"
 import { getChannelList } from "@/lib/chat/queries"
 import { db } from "@/lib/db"
 import { getAssignableMembers } from "@/lib/leads/queries"
+import { hasSavedLogin } from "@/lib/whatsapp/client"
+import { waAccountsFor } from "@/lib/whatsapp/store"
 
 export const metadata: Metadata = { title: "Chat" }
 
@@ -31,7 +33,8 @@ export default async function ChatPage({ params }: PageProps<"/chat/[channelId]"
     getAssignableMembers(),
     can(user, "clients", "READ"),
   ])
-  const isOwner = user.role === "OWNER"
+  // The Team ↔ WhatsApp switch, for anyone with a linked WhatsApp they may use.
+  const hasWhatsApp = (await waAccountsFor(user)).some((a) => hasSavedLogin(a.id))
   const current = channels.find((c) => c.id === channel.id)
   const title = current?.title ?? channel.name ?? "Chat"
   const listProps = {
@@ -56,13 +59,13 @@ export default async function ChatPage({ params }: PageProps<"/chat/[channelId]"
     // Full-height chat inside the page container.
     <div data-full-bleed className="grid min-h-0 flex-1 grid-cols-1 border-border md:grid-cols-[17rem_minmax(0,1fr)]">
       <aside className="hidden min-h-0 border-r border-border bg-sidebar md:flex md:flex-col">
-        {isOwner && <ChatSourceSwitch className="m-3 mb-0" />}
+        {hasWhatsApp && <ChatSourceSwitch className="m-3 mb-0" />}
         <ChannelList {...listProps} />
       </aside>
       <section aria-label={title} className="flex min-h-0 flex-col">
         <header className="flex h-12 shrink-0 items-center gap-2 border-b border-border px-4">
           <MobileChannels {...listProps} />
-          {isOwner && <ChatSourceSwitch className="md:hidden" />}
+          {hasWhatsApp && <ChatSourceSwitch className="md:hidden" />}
           <Icon aria-hidden className="size-4 text-muted-foreground" />
           <h2 className="truncate text-sm font-semibold">{title}</h2>
           <span className="hidden truncate text-xs text-muted-foreground sm:inline">· {subtitle}</span>

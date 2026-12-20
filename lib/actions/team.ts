@@ -18,6 +18,28 @@ const TEAM_PATH = "/settings/team"
 
 type Result = { ok: true; message?: string; secret?: string } | { ok: false; error: string }
 
+/** Deletes the media files of this person's personal WhatsApp (the rows go with the user cascade). Never throws. */
+async function removePersonalWhatsAppMedia(userId: string) {
+  try {
+    const { deleteStored } = await import("@/lib/files/storage")
+    const rows = await db.storedFile.findMany({
+      where: { waAccount: { userId } },
+      select: { storageKey: true, hasThumbnail: true },
+    })
+    for (const r of rows) await deleteStored(r.storageKey, r.hasThumbnail).catch(() => {})
+  } catch {
+    // a leftover file must not block removing the person
+  }
+}
+
+/** Logs out and deletes the login of this person's personal WhatsApp, if any. Never throws: a WhatsApp failure must not block a team change. */
+async function stopPersonalWhatsApp(userId: string) {
+  const account = await db.waAccount.findUnique({ where: { userId }, select: { id: true } }).catch(() => null)
+  if (!account) return
+  // Imported here so this file loads without the WhatsApp client (tests, and servers that never link one).
+  await import("@/lib/whatsapp/client").then(({ stopWhatsApp }) => stopWhatsApp(account.id, { logout: true })).catch(() => {})
+}
+
 async function requireTeamManager() {
   const actor = await requireTeamUser()
   if (!(await can(actor, "team", "WRITE"))) throw new Error("You don't have permission to manage the team.")
@@ -136,6 +158,7 @@ export async function setStatus(userId: string, status: UserStatus): Promise<Res
 
   await db.user.update({ where: { id: target.id }, data: { status } })
   if (status === "DISABLED") await revokeAllSessions(target.id)
+  if (status !== "ACTIVE") await stopPersonalWhatsApp(target.id)
   await logEvent({
     actor: userActor(actor),
     action: status === "DISABLED" ? "team.member.disable" : "team.member.enable",
@@ -155,6 +178,8 @@ export async function removeMember(userId: string): Promise<Result> {
     return { ok: false, error: "The studio needs at least one active Owner." }
   }
 
+  await stopPersonalWhatsApp(target.id) // before the delete, which removes the account rows through the cascade
+  await removePersonalWhatsAppMedia(target.id)
   await db.user.delete({ where: { id: target.id } })
   await logEvent({
     actor: userActor(actor),

@@ -25,11 +25,13 @@ scp $Tar "${Vps}:/tmp/klyron-crm.tar.gz"
 Remove-Item $Tar -Force
 ssh $Vps "tar -xzf /tmp/klyron-crm.tar.gz -C $App && rm /tmp/klyron-crm.tar.gz"
 
-Write-Host "==> [4/5] Install, migrate, build" -ForegroundColor Cyan
+Write-Host "==> [4/5] Stop CRM, install, migrate, build" -ForegroundColor Cyan
+# Stop only klyron-crm first: the old app must not write WhatsApp rows/login files mid-migration. Tolerates it not existing.
+ssh $Vps "pm2 stop klyron-crm >/dev/null 2>&1 || true"
 # Full npm ci: the build needs tailwind/typescript and migrations need the prisma CLI (devDeps).
 # nice/ionice: the build yields CPU and disk to MEPF so its response times are not hit.
-ssh $Vps "cd $App && nice -n 19 ionice -c3 npm ci && npm run db:deploy && NODE_OPTIONS=--max-old-space-size=2048 nice -n 19 ionice -c3 npm run build"
-if ($LASTEXITCODE -ne 0) { Write-Host "Build failed; the running CRM (if any) was not restarted." -ForegroundColor Red; exit 1 }
+ssh $Vps "cd $App && nice -n 19 ionice -c3 npm ci && npm run db:deploy && node scripts/whatsapp-reset.mjs && NODE_OPTIONS=--max-old-space-size=2048 nice -n 19 ionice -c3 npm run build"
+if ($LASTEXITCODE -ne 0) { Write-Host "Install/migrate/build failed; klyron-crm is STOPPED (the old app was stopped before migrating). Fix and re-run the deploy." -ForegroundColor Red; exit 1 }
 
 Write-Host "==> [5/5] Start / restart CRM in PM2 (only klyron-* apps)" -ForegroundColor Cyan
 ssh $Vps "cd $App && (pm2 describe klyron-crm >/dev/null 2>&1 && pm2 restart klyron-crm || (npm run db:seed && pm2 start deploy/ecosystem.config.cjs --only klyron-crm,klyron-backup)) && pm2 save"

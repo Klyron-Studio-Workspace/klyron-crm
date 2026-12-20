@@ -13,7 +13,7 @@ import { id, ToolError } from "@/lib/mcp/shared"
 import { notify } from "@/lib/notifications"
 import { projectScope } from "@/lib/projects/queries"
 import { appUrl } from "@/lib/request"
-import { toChatDTO } from "@/lib/whatsapp/store"
+import { requireChat, toChatDTO } from "@/lib/whatsapp/store"
 
 /**
  * Which MCP tools wait for the user's OK. A rule returns null when this input may run straight
@@ -55,9 +55,10 @@ const ownMessage = async (user: CurrentUser, input: Record<string, unknown>) => 
   found(await findAccessibleChannel(user, message.channelId), "Message")
   return message
 }
-const whatsApp = (what: string): Rule => async (_user, input) => {
-  const jid = z.string().min(1).max(100).parse(input.jid)
-  return { title: `${what} ${toChatDTO(found(await db.waChat.findUnique({ where: { jid } }), "WhatsApp chat")).name} on WhatsApp` }
+/** Names the account. Approving re-runs the send as the same user, and the send checks access again. */
+const whatsApp = (what: string): Rule => async (user, input) => {
+  const chat = found(await requireChat(user, z.string().min(1).max(100).parse(input.chatId)).catch(() => null), "WhatsApp chat")
+  return { title: `${what} ${toChatDTO(chat).name} on ${chat.account.kind === "COMPANY" ? "company" : "your personal"} WhatsApp` }
 }
 
 const rules: Record<string, Rule> = {

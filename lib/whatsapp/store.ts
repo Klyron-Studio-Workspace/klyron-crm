@@ -16,27 +16,66 @@ import {
 } from "baileys"
 
 import { db } from "@/lib/db"
-import type { Prisma, WaChat, WaMessage } from "@/lib/generated/prisma/client"
+import type { Prisma, WaAccount, WaChat, WaMessage } from "@/lib/generated/prisma/client"
 import { publish } from "@/lib/realtime/bus"
 import type { RealtimeEvent } from "@/lib/realtime/events"
-import type { WaChatDTO, WaMessageDTO } from "@/lib/whatsapp/types"
+import { accountLabel, canManageAccount, canUseAccount, type WaPerson } from "@/lib/whatsapp/access"
+import type { WaAccountDTO, WaChatDTO, WaMessageDTO, WaStateDTO } from "@/lib/whatsapp/types"
 
 const PAGE_SIZE = 50
 const INSERT_CHUNK = 500
 
-// ─── Owners (the only people who see WhatsApp) ──────────────────────────────
+// ─── Who sees an account ────────────────────────────────────────────────────
 
-let ownerCache: { ids: string[]; at: number } | null = null
-async function ownerIds() {
-  if (!ownerCache || Date.now() - ownerCache.at > 60_000) {
-    const owners = await db.user.findMany({ where: { role: "OWNER", status: "ACTIVE" }, select: { id: true } })
-    ownerCache = { ids: owners.map((o) => o.id), at: Date.now() }
+let teamCache: { ids: string[]; at: number } | null = null
+async function teamIds() {
+  if (!teamCache || Date.now() - teamCache.at > 60_000) {
+    const team = await db.user.findMany({ where: { role: { not: "CLIENT" }, status: "ACTIVE" }, select: { id: true } })
+    teamCache = { ids: team.map((u) => u.id), at: Date.now() }
   }
-  return ownerCache.ids
+  return teamCache.ids
 }
 
-export async function publishToOwners(event: RealtimeEvent) {
-  publish(await ownerIds(), event)
+/** Sends to the personal account's owner only, or to the whole active team for the company account. */
+export async function publishToAccount(accountId: string, event: RealtimeEvent) {
+  const account = await db.waAccount.findUnique({ where: { id: accountId }, select: { kind: true, userId: true } })
+  if (!account) return
+  publish(account.kind === "COMPANY" ? await teamIds() : account.userId ? [account.userId] : [], event)
+}
+
+/** The accounts this user may use, company first. */
+const OFF: WaStateDTO = { status: "off", qr: null, me: null, error: null }
+/** Live state from the connection map client.ts keeps on globalThis (read here so store.ts doesn't import client.ts). */
+const stateOf = (accountId: string) =>
+  (globalThis as unknown as { whatsappAccounts?: Map<string, { state: WaStateDTO }> }).whatsappAccounts?.get(accountId)?.state ?? OFF
+
+export async function waAccountsFor(user: WaPerson): Promise<WaAccountDTO[]> {
+  const accounts = await db.waAccount.findMany({
+    where: { OR: [{ kind: "COMPANY" }, { userId: user.id }] },
+    include: { user: { select: { name: true } } },
+    orderBy: { kind: "asc" },
+  })
+  return accounts
+    .filter((a) => canUseAccount(user, a))
+    .map((a) => ({ id: a.id, kind: a.kind, label: accountLabel({ ...a, ownerName: a.user?.name }), phone: a.phone, state: stateOf(a.id), canManage: canManageAccount(user, a) }))
+}
+
+/**
+ * The refusal message when this phone is live on another account, else null. Only accounts that are
+ * linked right now count (`isLinked`): an unlinked account keeps its old phone, but must not block it.
+ */
+export async function phoneTakenMessage(accountId: string, phone: string, isLinked: (accountId: string) => boolean) {
+  const digits = (p: string | null) => p?.replace(/\D/g, "") ?? ""
+  const others = await db.waAccount.findMany({ where: { id: { not: accountId }, phone: { not: null } }, include: { user: { select: { name: true } } } })
+  const taken = others.find((a) => digits(a.phone) === digits(phone) && isLinked(a.id))
+  return taken ? `This number is already linked as ${accountLabel({ ...taken, ownerName: taken.user?.name })}.` : null
+}
+
+/** A chat the user may open, with its account. Anything else is "Chat not found.", so ids reveal nothing. */
+export async function requireChat(user: WaPerson, chatId: string): Promise<WaChat & { account: WaAccount }> {
+  const chat = await db.waChat.findUnique({ where: { id: chatId }, include: { account: true } })
+  if (!chat || !canUseAccount(user, chat.account)) throw new Error("Chat not found.")
+  return chat
 }
 
 // ─── Parsing ────────────────────────────────────────────────────────────────
@@ -133,6 +172,8 @@ const sentAtOf = (m: WAMessage) => new Date(Number(m.messageTimestamp ?? 0) * 10
 
 export function toChatDTO(chat: WaChat): WaChatDTO {
   return {
+    id: chat.id,
+    accountId: chat.accountId,
     jid: chat.jid,
     name: chat.name ?? (chat.phone ? `+${chat.phone}` : chat.isGroup ? "Group" : "Unknown"),
     phone: chat.phone,
@@ -143,12 +184,13 @@ export function toChatDTO(chat: WaChat): WaChatDTO {
   }
 }
 
-export function toMessageDTO(m: WaMessage): WaMessageDTO {
+export function toMessageDTO(m: WaMessage & { sentBy?: { name: string } | null }): WaMessageDTO {
   const deleted = Boolean(m.deletedAt)
   return {
     id: m.id,
-    chatJid: m.chatJid,
+    chatId: m.chatId,
     fromMe: m.fromMe,
+    sentBy: m.sentBy?.name ?? null,
     senderName: m.senderName,
     body: deleted ? null : m.body,
     type: m.type,
@@ -161,29 +203,31 @@ export function toMessageDTO(m: WaMessage): WaMessageDTO {
 
 // ─── Writes (called from the socket, one batch at a time) ───────────────────
 
+const withSender = { sentBy: { select: { name: true } } } as const
+
 /**
- * Stores messages. History batches can hold thousands, so rows go in with chunked
+ * Stores an account's messages. History batches can hold thousands, so rows go in with chunked
  * multi-row inserts (duplicates skipped) and each chat is touched once per batch.
- * `live` publishes each new message to the Owners' open tabs.
+ * `live` publishes each new message to the people who can see the account.
  */
-export async function ingestMessages(messages: WAMessage[], options: { live: boolean; countUnread: boolean }) {
-  const rows: Prisma.WaMessageCreateManyInput[] = []
+export async function ingestMessages(accountId: string, messages: WAMessage[], options: { live: boolean; countUnread: boolean }) {
+  const rows: (Omit<Prisma.WaMessageCreateManyInput, "chatId"> & { jid: string })[] = []
   for (const m of messages) {
     const chatJid = m.key && chatJidOf(m.key)
     if (!chatJid || !m.key.id) continue
     const parsed = parse(m.message)
     if (!parsed) continue
     if (parsed.kind === "edit") {
-      await applyEdit(chatJid, parsed.id, parsed.text, options.live)
+      await applyEdit(accountId, chatJid, parsed.id, parsed.text, options.live)
       continue
     }
     if (parsed.kind === "revoke") {
-      await applyRevoke(chatJid, parsed.id, options.live)
+      await applyRevoke(accountId, chatJid, parsed.id, options.live)
       continue
     }
     const group = Boolean(isJidGroup(chatJid))
     rows.push({
-      chatJid,
+      jid: chatJid,
       waId: m.key.id,
       fromMe: Boolean(m.key.fromMe),
       senderJid: group ? (m.key.participantAlt ?? m.key.participant ?? null) : null,
@@ -199,77 +243,82 @@ export async function ingestMessages(messages: WAMessage[], options: { live: boo
   if (rows.length === 0) return
 
   // Chats first (messages reference them), then one update per chat with its newest message.
-  const newest = new Map<string, Prisma.WaMessageCreateManyInput>()
+  const newest = new Map<string, (typeof rows)[number]>()
   const incoming = new Map<string, number>()
   for (const row of rows) {
-    const current = newest.get(row.chatJid)
-    if (!current || new Date(row.sentAt) >= new Date(current.sentAt)) newest.set(row.chatJid, row)
-    if (options.countUnread && !row.fromMe) incoming.set(row.chatJid, (incoming.get(row.chatJid) ?? 0) + 1)
+    const current = newest.get(row.jid)
+    if (!current || new Date(row.sentAt) >= new Date(current.sentAt)) newest.set(row.jid, row)
+    if (options.countUnread && !row.fromMe) incoming.set(row.jid, (incoming.get(row.jid) ?? 0) + 1)
   }
   await db.waChat.createMany({
-    data: [...newest.keys()].map((jid) => ({ jid, phone: phoneOf(jid), isGroup: Boolean(isJidGroup(jid)) })),
+    data: [...newest.keys()].map((jid) => ({ accountId, jid, phone: phoneOf(jid), isGroup: Boolean(isJidGroup(jid)) })),
     skipDuplicates: true,
   })
-  for (let i = 0; i < rows.length; i += INSERT_CHUNK) {
-    await db.waMessage.createMany({ data: rows.slice(i, i + INSERT_CHUNK), skipDuplicates: true })
+  const chatIds = new Map(
+    (await db.waChat.findMany({ where: { accountId, jid: { in: [...newest.keys()] } }, select: { id: true, jid: true } })).map((c) => [c.jid, c.id]),
+  )
+  const data = rows.map(({ jid, ...row }) => ({ ...row, chatId: chatIds.get(jid)! }))
+  for (let i = 0; i < data.length; i += INSERT_CHUNK) {
+    await db.waMessage.createMany({ data: data.slice(i, i + INSERT_CHUNK), skipDuplicates: true })
   }
   for (const [jid, row] of newest) {
+    const id = chatIds.get(jid)!
     await db.waChat.updateMany({
-      where: { jid, OR: [{ lastMessageAt: null }, { lastMessageAt: { lte: row.sentAt } }] },
+      where: { id, OR: [{ lastMessageAt: null }, { lastMessageAt: { lte: row.sentAt } }] },
       data: { lastMessageAt: row.sentAt, lastPreview: preview({ body: row.body ?? null, type: row.type }) },
     })
     const count = incoming.get(jid)
-    if (count) await db.waChat.update({ where: { jid }, data: { unread: { increment: count } } })
+    if (count) await db.waChat.update({ where: { id }, data: { unread: { increment: count } } })
     // 1:1 chats with no saved contact name: use the sender's WhatsApp name.
     if (!row.fromMe && row.senderName && !isJidGroup(jid)) {
-      await db.waChat.updateMany({ where: { jid, name: null }, data: { name: row.senderName.slice(0, 255) } })
+      await db.waChat.updateMany({ where: { id, name: null }, data: { name: row.senderName.slice(0, 255) } })
     }
   }
 
   if (!options.live) return
   const stored = await db.waMessage.findMany({
-    where: { OR: rows.map((r) => ({ chatJid: r.chatJid, waId: r.waId })) },
-    include: { chat: true },
+    where: { OR: data.map((r) => ({ chatId: r.chatId, waId: r.waId })) },
+    include: { chat: true, ...withSender },
   })
-  for (const m of stored) await publishToOwners({ type: "wa.message", chat: toChatDTO(m.chat), message: toMessageDTO(m) })
+  for (const m of stored) await publishToAccount(accountId, { type: "wa.message", accountId, chat: toChatDTO(m.chat), message: toMessageDTO(m) })
 }
 
-export async function applyEdit(chatJid: string, waId: string, text: string | null, live: boolean) {
+export async function applyEdit(accountId: string, jid: string, waId: string, text: string | null, live: boolean) {
   if (text === null) return
-  const updated = await db.waMessage.updateMany({ where: { chatJid, waId }, data: { body: text, editedAt: new Date() } })
-  if (live && updated.count) await publishUpdate(chatJid, waId)
+  const updated = await db.waMessage.updateMany({ where: { chat: { accountId, jid }, waId }, data: { body: text, editedAt: new Date() } })
+  if (live && updated.count) await publishUpdate(accountId, jid, waId)
 }
 
-export async function applyRevoke(chatJid: string, waId: string, live: boolean) {
-  const updated = await db.waMessage.updateMany({ where: { chatJid, waId, deletedAt: null }, data: { deletedAt: new Date(), body: null, raw: null } })
-  if (live && updated.count) await publishUpdate(chatJid, waId)
+export async function applyRevoke(accountId: string, jid: string, waId: string, live: boolean) {
+  const updated = await db.waMessage.updateMany({ where: { chat: { accountId, jid }, waId, deletedAt: null }, data: { deletedAt: new Date(), body: null, raw: null } })
+  if (live && updated.count) await publishUpdate(accountId, jid, waId)
 }
 
-async function publishUpdate(chatJid: string, waId: string) {
-  const m = await db.waMessage.findUnique({ where: { chatJid_waId: { chatJid, waId } } })
-  if (m) await publishToOwners({ type: "wa.message.update", message: toMessageDTO(m) })
+async function publishUpdate(accountId: string, jid: string, waId: string) {
+  const m = await db.waMessage.findFirst({ where: { chat: { accountId, jid }, waId }, include: withSender })
+  if (m) await publishToAccount(accountId, { type: "wa.message.update", accountId, message: toMessageDTO(m) })
 }
 
 /** Contact names. Only chats already stored are touched, so a big address book stays cheap. */
-export async function applyContacts(contacts: Partial<Contact>[]) {
-  const known = new Set((await db.waChat.findMany({ where: { isGroup: false }, select: { jid: true } })).map((c) => c.jid))
+export async function applyContacts(accountId: string, contacts: Partial<Contact>[]) {
+  const known = new Set((await db.waChat.findMany({ where: { accountId, isGroup: false }, select: { jid: true } })).map((c) => c.jid))
   for (const c of contacts) {
     const jids = [c.id, c.phoneNumber].filter((j): j is string => Boolean(j)).map(jidNormalizedUser).filter((j) => known.has(j))
     if (jids.length === 0) continue
     const fallback = c.notify ?? c.verifiedName
-    if (c.name) await db.waChat.updateMany({ where: { jid: { in: jids } }, data: { name: c.name.slice(0, 255) } })
-    else if (fallback) await db.waChat.updateMany({ where: { jid: { in: jids }, name: null }, data: { name: fallback.slice(0, 255) } })
+    if (c.name) await db.waChat.updateMany({ where: { accountId, jid: { in: jids } }, data: { name: c.name.slice(0, 255) } })
+    else if (fallback) await db.waChat.updateMany({ where: { accountId, jid: { in: jids }, name: null }, data: { name: fallback.slice(0, 255) } })
   }
 }
 
 /** Chat names (groups) and unread counts from WhatsApp. */
-export async function applyChats(chats: (Chat | ChatUpdate)[]) {
+export async function applyChats(accountId: string, chats: (Chat | ChatUpdate)[]) {
   const usable = chats.filter((c): c is Chat & { id: string } => Boolean(c.id) && !c.id!.endsWith("@broadcast") && !c.id!.endsWith("@newsletter"))
   if (usable.length === 0) return
   await db.waChat.createMany({
     data: usable.map((c) => {
       const jid = jidNormalizedUser(c.id)
-      return { jid, phone: phoneOf(jid), isGroup: Boolean(isJidGroup(jid)) }
+      return { accountId, jid, phone: phoneOf(jid), isGroup: Boolean(isJidGroup(jid)) }
     }),
     skipDuplicates: true,
   })
@@ -277,45 +326,46 @@ export async function applyChats(chats: (Chat | ChatUpdate)[]) {
     const data: Prisma.WaChatUpdateInput = {}
     if (c.name) data.name = c.name.slice(0, 255)
     if (typeof c.unreadCount === "number") data.unread = Math.max(0, c.unreadCount)
-    if (Object.keys(data).length) await db.waChat.update({ where: { jid: jidNormalizedUser(c.id) }, data })
+    if (Object.keys(data).length) await db.waChat.update({ where: { accountId_jid: { accountId, jid: jidNormalizedUser(c.id) } }, data })
   }
 }
 
 // ─── Reads ──────────────────────────────────────────────────────────────────
 
 /** Most recent chats first, optionally filtered by name or number. */
-export async function listChats(q = "", take = 100) {
+export async function listChats(accountId: string, q = "", take = 100) {
   const term = q.trim()
   const digits = term.replace(/\D/g, "")
   const chats = await db.waChat.findMany({
     where: term
-      ? { OR: [{ name: { contains: term } }, ...(digits.length >= 3 ? [{ phone: { contains: digits } }] : [])] }
-      : { lastMessageAt: { not: null } },
+      ? { accountId, OR: [{ name: { contains: term } }, ...(digits.length >= 3 ? [{ phone: { contains: digits } }] : [])] }
+      : { accountId, lastMessageAt: { not: null } },
     orderBy: { lastMessageAt: "desc" },
     take,
   })
   return chats.map(toChatDTO)
 }
 
-/** One page of messages, oldest first. `beforeId` pages backwards (keyset on sentAt, id). */
-export async function getMessagesPage(chatJid: string, beforeId?: string) {
+/** One page of a checked chat's messages, oldest first. `beforeId` pages backwards (keyset on sentAt, id). */
+export async function getMessagesPage(chatId: string, beforeId?: string) {
   const rows = await db.waMessage.findMany({
-    where: { chatJid },
+    where: { chatId },
     orderBy: [{ sentAt: "desc" }, { id: "desc" }],
     take: PAGE_SIZE + 1,
     ...(beforeId ? { cursor: { id: beforeId }, skip: 1 } : {}),
     omit: { raw: true },
+    include: withSender,
   })
   const hasMore = rows.length > PAGE_SIZE
   return { messages: rows.slice(0, PAGE_SIZE).reverse().map((m) => toMessageDTO({ ...m, raw: null })), hasMore }
 }
 
-/** Plain-text transcript of a chat's latest messages, for the AI. Oldest first. */
-export async function chatTranscript(chatJid: string, take = 60) {
-  const chat = await db.waChat.findUnique({ where: { jid: chatJid } })
+/** Plain-text transcript of a checked chat's latest messages, for the AI. Oldest first. */
+export async function chatTranscript(chatId: string, take = 60) {
+  const chat = await db.waChat.findUnique({ where: { id: chatId } })
   if (!chat) return null
   const rows = await db.waMessage.findMany({
-    where: { chatJid, deletedAt: null },
+    where: { chatId, deletedAt: null },
     orderBy: { sentAt: "desc" },
     take,
     select: { fromMe: true, senderName: true, body: true, type: true, sentAt: true },
@@ -325,9 +375,9 @@ export async function chatTranscript(chatJid: string, take = 60) {
   return { name, transcript: lines.join("\n") }
 }
 
-/** Finds the 1:1 chat for a phone number (matches on the last 9 digits, so local and international formats meet). */
-export async function findChatByPhone(phone: string | null | undefined) {
+/** Finds the 1:1 chat for a phone number in the given (already checked) accounts. Matches on the last 9 digits, so local and international formats meet. */
+export async function findChatByPhone(phone: string | null | undefined, accountIds: string[]) {
   const digits = phone?.replace(/\D/g, "") ?? ""
-  if (digits.length < 7) return null
-  return db.waChat.findFirst({ where: { isGroup: false, phone: { endsWith: digits.slice(-9) } }, orderBy: { lastMessageAt: "desc" } })
+  if (digits.length < 7 || accountIds.length === 0) return null
+  return db.waChat.findFirst({ where: { accountId: { in: accountIds }, isGroup: false, phone: { endsWith: digits.slice(-9) } }, orderBy: { lastMessageAt: "desc" } })
 }

@@ -9,7 +9,7 @@ export async function register() {
   if (process.env.DISABLE_SCHEDULER === "1") return
   const { startScheduler } = await import("./lib/scheduler")
   startScheduler()
-  // Reconnect the linked WhatsApp account, if one is linked.
-  const { hasSavedLogin, startWhatsApp } = await import("./lib/whatsapp/client")
-  if (hasSavedLogin()) startWhatsApp().catch((error) => console.error("[whatsapp] couldn't reconnect:", error))
+  // Reconnect every linked WhatsApp account (staggered; doesn't hold up startup).
+  const { startSavedAccounts } = await import("./lib/whatsapp/client")
+  startSavedAccounts().catch((error) => console.error("[whatsapp] couldn't reconnect:", error))
 }

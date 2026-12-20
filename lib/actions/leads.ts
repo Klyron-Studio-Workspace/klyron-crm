@@ -490,7 +490,7 @@ export async function analyzeLead(leadId: string): Promise<InsightResult> {
   if (!allowAiRequest(user.id)) return { ok: false, error: "You've generated several AI drafts. Wait a minute and try again." }
 
   try {
-    return { ok: true, insights: await generateLeadInsights(lead.id) }
+    return { ok: true, insights: await generateLeadInsights(lead.id, user) }
   } catch (error) {
     console.error("[lead-ai] analysis failed:", error instanceof Error ? error.message : error)
     return { ok: false, error: "The AI service couldn't analyze this lead. Try again in a moment." }

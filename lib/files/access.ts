@@ -3,8 +3,10 @@ import "server-only"
 import { can, type CurrentUser } from "@/lib/auth/dal"
 import { isTeamRole } from "@/lib/auth/permissions"
 import { findAccessibleChannel, memberClientScope } from "@/lib/chat/access"
+import { db } from "@/lib/db"
 import type { StoredFile } from "@/lib/generated/prisma/client"
 import type { FileDTO } from "@/lib/files/types"
+import { canUseAccount } from "@/lib/whatsapp/access"
 
 export function toFileDTO(file: StoredFile): FileDTO {
   return {
@@ -30,15 +32,17 @@ export async function teamCanSeeClient(user: CurrentUser, clientId: string) {
 
 /**
  * Read access:
- * - WhatsApp media: Owners only;
+ * - WhatsApp media: only people who can use that WhatsApp account;
  * - the uploader, always (covers files not yet attached to a message);
  * - chat files: anyone who can see the channel;
  * - client files: the team with Files access, and that client's portal accounts
  *   when the file is shared with them.
  */
 export async function canReadFile(user: CurrentUser, file: StoredFile) {
-  // WhatsApp media belongs to the Owner's linked account.
-  if (file.whatsapp) return user.role === "OWNER"
+  if (file.whatsapp || file.waAccountId) {
+    const account = file.waAccountId ? await db.waAccount.findUnique({ where: { id: file.waAccountId } }) : null
+    return Boolean(account && canUseAccount(user, account))
+  }
   if (file.uploadedById === user.id) return true
 
   if (file.channelId) {

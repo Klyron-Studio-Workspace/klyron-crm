@@ -11,7 +11,7 @@ const sources = [
   { key: "whatsapp", label: "WhatsApp", href: "/chat/whatsapp" },
 ] as const
 
-/** Team chat ↔ WhatsApp. Shown to Owners only (WhatsApp is theirs). */
+/** Team chat ↔ WhatsApp. Shown to team users with a linked WhatsApp account they may use. */
 function ChatSourceSwitch({ className }: { className?: string }) {
   const pathname = usePathname()
   const active = pathname === "/chat/whatsapp" || pathname.startsWith("/chat/whatsapp/") ? "whatsapp" : "team"

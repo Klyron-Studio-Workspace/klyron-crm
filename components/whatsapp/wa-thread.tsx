@@ -44,8 +44,11 @@ function Media({ message }: { message: WaMessageDTO }) {
 }
 
 type WaThreadProps = {
-  chatJid: string
+  chatId: string
+  accountId: string
   isGroup: boolean
+  /** Company threads show which team member sent each CRM message. */
+  showSender: boolean
   initialMessages: WaMessageDTO[]
   initialHasMore: boolean
   connected: boolean
@@ -53,7 +56,7 @@ type WaThreadProps = {
   draftRequest: { text: string; at: number } | null
 }
 
-function WaThread({ chatJid, isGroup, initialMessages, initialHasMore, connected, draftRequest }: WaThreadProps) {
+function WaThread({ chatId, accountId, isGroup, showSender, initialMessages, initialHasMore, connected, draftRequest }: WaThreadProps) {
   const toast = useToast()
   const [messages, setMessages] = React.useState(initialMessages)
   const [hasMore, setHasMore] = React.useState(initialHasMore)
@@ -75,8 +78,8 @@ function WaThread({ chatJid, isGroup, initialMessages, initialHasMore, connected
   }
 
   const markRead = React.useCallback(() => {
-    if (document.visibilityState === "visible") void markWhatsAppRead(chatJid)
-  }, [chatJid])
+    if (document.visibilityState === "visible") void markWhatsAppRead(chatId)
+  }, [chatId])
   React.useEffect(() => {
     markRead()
     document.addEventListener("visibilitychange", markRead)
@@ -89,12 +92,15 @@ function WaThread({ chatJid, isGroup, initialMessages, initialHasMore, connected
   }, [messages])
 
   useRealtime((event) => {
-    if (event.type === "wa.message" && event.message.chatJid === chatJid) {
-      setMessages((prev) => (prev.some((m) => m.id === event.message.id) ? prev : [...prev, event.message]))
+    if (!event.type.startsWith("wa.") || !("accountId" in event) || event.accountId !== accountId) return
+    if (event.type === "wa.message" && event.message.chatId === chatId) {
+      // One send can arrive twice (the second with sentBy), so replace by id rather than append.
+      const message = event.message
+      setMessages((prev) => (prev.some((m) => m.id === message.id) ? prev.map((m) => (m.id === message.id ? message : m)) : [...prev, message]))
       if (event.message.fromMe) stickToBottom.current = true
       else markRead()
     }
-    if (event.type === "wa.message.update" && event.message.chatJid === chatJid) {
+    if (event.type === "wa.message.update" && event.message.chatId === chatId) {
       setMessages((prev) => prev.map((m) => (m.id === event.message.id ? event.message : m)))
     }
   })
@@ -109,7 +115,7 @@ function WaThread({ chatJid, isGroup, initialMessages, initialHasMore, connected
     const previousHeight = el.scrollHeight
     startLoadingOlder(async () => {
       try {
-        const page = await loadOlderWhatsApp(chatJid, first.id)
+        const page = await loadOlderWhatsApp(chatId, first.id)
         stickToBottom.current = false
         setMessages((prev) => [...page.messages, ...prev])
         setHasMore(page.hasMore)
@@ -120,7 +126,7 @@ function WaThread({ chatJid, isGroup, initialMessages, initialHasMore, connected
         loadingRef.current = false
       }
     })
-  }, [chatJid, messages])
+  }, [chatId, messages])
   const sentinelRef = React.useRef<HTMLDivElement>(null)
   React.useEffect(() => {
     const root = scrollRef.current
@@ -135,7 +141,7 @@ function WaThread({ chatJid, isGroup, initialMessages, initialHasMore, connected
     const text = draft.trim()
     if (!text || sending) return
     startSending(async () => {
-      const result = editing ? await editWhatsApp(editing.id, text) : await sendWhatsApp(chatJid, text)
+      const result = editing ? await editWhatsApp(editing.id, text) : await sendWhatsApp(chatId, text)
       if (!result.ok) {
         toast.add({ type: "error", title: editing ? "Couldn't edit message" : "Couldn't send message", description: result.error })
         return
@@ -203,6 +209,7 @@ function WaThread({ chatJid, isGroup, initialMessages, initialHasMore, connected
                         {message.editedAt && !message.deleted && "Edited · "}
                         {formatTime(sent)}
                       </p>
+                      {showSender && message.fromMe && message.sentBy && <p className="text-right text-[11px] text-muted-foreground">Sent by {message.sentBy}</p>}
 
                       {message.fromMe && !message.deleted && connected && (
                         <DropdownMenu>

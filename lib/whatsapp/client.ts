@@ -20,13 +20,16 @@ import makeWASocket, {
 } from "baileys"
 
 import { db } from "@/lib/db"
-import { applyChats, applyContacts, applyEdit, applyRevoke, chatJidOf, ingestMessages, phoneOf, publishToOwners } from "@/lib/whatsapp/store"
+import { deleteStored } from "@/lib/files/storage"
+import { applyChats, applyContacts, applyEdit, applyRevoke, chatJidOf, ingestMessages, phoneOf, phoneTakenMessage, publishToAccount } from "@/lib/whatsapp/store"
 import type { WaStateDTO } from "@/lib/whatsapp/types"
 
-/** Linked-device login (keys). Losing it only means scanning the QR code again. */
-const AUTH_DIR = path.resolve(/* turbopackIgnore: true */ process.cwd(), process.env.WHATSAPP_AUTH_DIR || "storage/whatsapp-auth")
+/** Linked-device logins (keys), one folder per account. Losing one only means scanning the QR code again. */
+const AUTH_ROOT = path.resolve(/* turbopackIgnore: true */ process.cwd(), process.env.WHATSAPP_AUTH_DIR || "storage/whatsapp-auth")
+const authDir = (accountId: string) => path.join(AUTH_ROOT, accountId)
 
 type Runtime = {
+  accountId: string
   sock: WASocket | null
   state: WaStateDTO
   /** True after "Unlink" or a stop: don't reconnect. */
@@ -36,20 +39,48 @@ type Runtime = {
   queue: Promise<unknown>
 }
 
-// On globalThis so dev hot reloads and every route share one connection.
-const g = globalThis as unknown as { whatsapp?: Runtime }
-const rt = () => (g.whatsapp ??= { sock: null, state: { status: "off", qr: null, me: null }, stopped: true, retries: 0, queue: Promise.resolve() })
+// On globalThis so dev hot reloads and every route share the connections. store.ts reads states from here too.
+const g = globalThis as unknown as { whatsappAccounts?: Map<string, Runtime> }
+function rt(accountId: string) {
+  const all = (g.whatsappAccounts ??= new Map())
+  let r = all.get(accountId)
+  if (!r) {
+    r = { accountId, sock: null, state: { status: "off", qr: null, me: null, error: null }, stopped: true, retries: 0, queue: Promise.resolve() }
+    all.set(accountId, r)
+  }
+  return r
+}
 
-function enqueue(task: () => Promise<unknown>) {
-  const r = rt()
+function enqueue(r: Runtime, task: () => Promise<unknown>) {
   r.queue = r.queue.then(task).catch((error) => console.error("[whatsapp] storing failed:", error))
   return r.queue
 }
 
-function setState(patch: Partial<WaStateDTO>) {
-  const r = rt()
+function setState(r: Runtime, patch: Partial<WaStateDTO>) {
   r.state = { ...r.state, ...patch }
-  void publishToOwners({ type: "wa.state", state: r.state })
+  void publishToAccount(r.accountId, { type: "wa.state", accountId: r.accountId, state: r.state })
+}
+
+const digits = (phone: string | null) => phone?.replace(/\D/g, "") ?? ""
+
+/**
+ * The phone just connected. Refuses a number already linked on another account (returns the message);
+ * otherwise saves it, first wiping this account's chats and files if it was linked to a different number.
+ */
+async function claimPhone(accountId: string, phone: string): Promise<string | null> {
+  const refused = await phoneTakenMessage(accountId, phone, hasSavedLogin)
+  if (refused) return refused
+
+  const account = await db.waAccount.findUniqueOrThrow({ where: { id: accountId } })
+  if (account.phone && digits(account.phone) !== digits(phone)) {
+    // A different phone: the old one's history must not show under the new number.
+    const files = await db.storedFile.findMany({ where: { waAccountId: accountId }, select: { storageKey: true, hasThumbnail: true } })
+    await db.waChat.deleteMany({ where: { accountId } })
+    await db.storedFile.deleteMany({ where: { waAccountId: accountId } })
+    for (const f of files) await deleteStored(f.storageKey, f.hasThumbnail).catch(() => {})
+  }
+  await db.waAccount.update({ where: { id: accountId }, data: { phone, linkedAt: new Date() } })
+  return null
 }
 
 // Baileys logs a lot; keep errors only.
@@ -64,23 +95,32 @@ const logger = {
   error: (obj: unknown, msg?: string) => console.error("[whatsapp]", msg ?? obj),
 }
 
-export const getWaState = () => rt().state
-export const hasSavedLogin = () => existsSync(path.join(AUTH_DIR, "creds.json"))
+export const getWaState = (accountId: string): WaStateDTO => rt(accountId).state
+export const hasSavedLogin = (accountId: string) => existsSync(path.join(authDir(accountId), "creds.json"))
 
-/** The live socket, or null when WhatsApp isn't connected. */
-export function getSocket() {
-  const r = rt()
+/** The account's live socket, or null when it isn't connected. */
+export function getSocket(accountId: string): WASocket | null {
+  const r = rt(accountId)
   return r.state.status === "open" ? r.sock : null
 }
 
-/** Connects (showing a QR code if not linked yet). Safe to call repeatedly. */
-export async function startWhatsApp() {
-  const r = rt()
+/** On server start: reconnects every account with a saved login, a couple of seconds apart. */
+export async function startSavedAccounts() {
+  const accounts = await db.waAccount.findMany({ select: { id: true } })
+  for (const { id } of accounts.filter((a) => hasSavedLogin(a.id))) {
+    await startWhatsApp(id).catch((error) => console.error(`[whatsapp] couldn't reconnect ${id}:`, error))
+    await new Promise((resolve) => setTimeout(resolve, 2000))
+  }
+}
+
+/** Connects an account (showing a QR code if not linked yet). Safe to call repeatedly. */
+export async function startWhatsApp(accountId: string) {
+  const r = rt(accountId)
   if (r.sock) return
   r.stopped = false
-  setState({ status: "connecting", qr: null })
+  setState(r, { status: "connecting", qr: null, error: null })
 
-  const { state: auth, saveCreds } = await loadAuthState(AUTH_DIR)
+  const { state: auth, saveCreds } = await loadAuthState(authDir(accountId))
   let version: [number, number, number] | undefined
   try {
     version = (await fetchLatestBaileysVersion()).version
@@ -99,7 +139,7 @@ export async function startWhatsApp() {
     // WhatsApp asks for a message again when a recipient couldn't decrypt it.
     getMessage: async (key) => {
       if (!key.id) return undefined
-      const row = await db.waMessage.findFirst({ where: { waId: key.id }, select: { raw: true, body: true } })
+      const row = await db.waMessage.findFirst({ where: { waId: key.id, chat: { accountId } }, select: { raw: true, body: true } })
       if (row?.raw) return (JSON.parse(row.raw, BufferJSON.reviver) as proto.IWebMessageInfo).message ?? undefined
       return row?.body ? { conversation: row.body } : undefined
     },
@@ -109,27 +149,38 @@ export async function startWhatsApp() {
   sock.ev.process(async (events) => {
     if (events["connection.update"]) {
       const { connection, lastDisconnect, qr } = events["connection.update"]
-      if (qr) setState({ status: "qr", qr })
+      if (qr) setState(r, { status: "qr", qr })
       if (connection === "open") {
         r.retries = 0
-        const me = sock.user?.id ? jidNormalizedUser(sock.user.id) : null
-        setState({ status: "open", qr: null, me: me ? (phoneOf(me) ? `+${phoneOf(me)}` : me) : null })
+        const jid = sock.user?.id ? jidNormalizedUser(sock.user.id) : null
+        const me = jid ? (phoneOf(jid) ? `+${phoneOf(jid)}` : jid) : null
+        const refused = me ? await claimPhone(accountId, me) : null
+        if (refused) {
+          // One phone in two places would mirror its chats silently: log this link out instead.
+          r.stopped = true
+          r.sock = null
+          await sock.logout().catch(() => {})
+          await rm(authDir(accountId), { recursive: true, force: true })
+          setState(r, { status: "off", qr: null, me: null, error: refused })
+          return
+        }
+        setState(r, { status: "open", qr: null, me, error: null })
       }
       if (connection === "close") {
         r.sock = null
         const code = (lastDisconnect?.error as { output?: { statusCode?: number } } | undefined)?.output?.statusCode
         const linked = Boolean(sock.authState.creds.me)
         if (code === DisconnectReason.loggedOut) {
-          // Unlinked from the phone: forget the login.
-          await rm(AUTH_DIR, { recursive: true, force: true })
-          setState({ status: "off", qr: null, me: null })
+          // Unlinked from the phone: forget this account's login only; its chats stay.
+          await rm(authDir(accountId), { recursive: true, force: true })
+          setState(r, { status: "off", qr: null, me: null })
         } else if (r.stopped || (!linked && code !== DisconnectReason.restartRequired)) {
           // Stopped on purpose, or the QR code expired without a scan.
-          setState({ status: "off", qr: null })
+          setState(r, { status: "off", qr: null })
         } else {
           const delay = Math.min(30_000, 1000 * 2 ** r.retries++)
-          setState({ status: "connecting", qr: null })
-          setTimeout(() => void startWhatsApp(), delay)
+          setState(r, { status: "connecting", qr: null })
+          setTimeout(() => void startWhatsApp(accountId), delay)
         }
       }
     }
@@ -138,58 +189,58 @@ export async function startWhatsApp() {
 
     if (events["messaging-history.set"]) {
       const { chats, contacts, messages } = events["messaging-history.set"]
-      void enqueue(async () => {
-        await ingestMessages(messages, { live: false, countUnread: false })
-        await applyChats(chats)
-        await applyContacts(contacts)
-        await publishToOwners({ type: "wa.sync" })
+      void enqueue(r, async () => {
+        await ingestMessages(accountId, messages, { live: false, countUnread: false })
+        await applyChats(accountId, chats)
+        await applyContacts(accountId, contacts)
+        await publishToAccount(accountId, { type: "wa.sync", accountId })
       })
     }
 
     if (events["messages.upsert"]) {
       const { messages, type } = events["messages.upsert"]
-      void enqueue(() => ingestMessages(messages, { live: true, countUnread: type === "notify" }))
+      void enqueue(r, () => ingestMessages(accountId, messages, { live: true, countUnread: type === "notify" }))
     }
 
     if (events["messages.update"]) {
       const updates = events["messages.update"]
-      void enqueue(async () => {
+      void enqueue(r, async () => {
         for (const { key, update } of updates) {
           const chatJid = chatJidOf(key)
           if (!chatJid || !key.id) continue
           if (update.message === null || update.messageStubType === proto.WebMessageInfo.StubType.REVOKE) {
-            await applyRevoke(chatJid, key.id, true)
+            await applyRevoke(accountId, chatJid, key.id, true)
             continue
           }
           const edited = update.message?.editedMessage?.message?.protocolMessage?.editedMessage ?? update.message?.protocolMessage?.editedMessage
           const text = edited?.conversation ?? edited?.extendedTextMessage?.text ?? edited?.imageMessage?.caption ?? edited?.videoMessage?.caption
-          if (text != null) await applyEdit(chatJid, key.id, text, true)
+          if (text != null) await applyEdit(accountId, chatJid, key.id, text, true)
         }
       })
     }
 
     if (events["contacts.upsert"]) {
       const contacts = events["contacts.upsert"]
-      void enqueue(() => applyContacts(contacts))
+      void enqueue(r, () => applyContacts(accountId, contacts))
     }
     if (events["contacts.update"]) {
       const contacts = events["contacts.update"]
-      void enqueue(() => applyContacts(contacts))
+      void enqueue(r, () => applyContacts(accountId, contacts))
     }
     if (events["chats.upsert"]) {
       const chats = events["chats.upsert"]
-      void enqueue(() => applyChats(chats))
+      void enqueue(r, () => applyChats(accountId, chats))
     }
     if (events["chats.update"]) {
       const chats = events["chats.update"]
-      void enqueue(() => applyChats(chats))
+      void enqueue(r, () => applyChats(accountId, chats))
     }
   })
 }
 
-/** Disconnects. `logout` also unlinks the device from the phone and deletes the saved login. */
-export async function stopWhatsApp({ logout }: { logout: boolean }) {
-  const r = rt()
+/** Disconnects an account. `logout` also unlinks the device from the phone and deletes the saved login. */
+export async function stopWhatsApp(accountId: string, { logout }: { logout: boolean }) {
+  const r = rt(accountId)
   r.stopped = true
   const sock = r.sock
   r.sock = null
@@ -197,12 +248,12 @@ export async function stopWhatsApp({ logout }: { logout: boolean }) {
     if (logout) await sock.logout().catch(() => {})
     else sock.end(undefined)
   }
-  if (logout) await rm(AUTH_DIR, { recursive: true, force: true })
-  setState({ status: "off", qr: null, ...(logout ? { me: null } : {}) })
+  if (logout) await rm(authDir(accountId), { recursive: true, force: true })
+  setState(r, { status: "off", qr: null, ...(logout ? { me: null } : {}) })
 }
 
-/** Waits for queued writes, e.g. so a just-sent message is stored before the action returns. */
-export const flushWhatsApp = () => rt().queue
+/** Waits for an account's queued writes, e.g. so a just-sent message is stored before the action returns. */
+export const flushWhatsApp = (accountId: string): Promise<unknown> => rt(accountId).queue
 
 /** Stickers (and some older media) carry a url on a.whatsapp.net, which doesn't resolve. The file is on the regular media host under its directPath. */
 function fixMediaUrl(message: WAMessage) {
@@ -218,12 +269,12 @@ function fixMediaUrl(message: WAMessage) {
  * download fails and WhatsApp is connected, the phone is asked to upload the file again and the
  * download is retried once. (Baileys' own retry never fires: it checks a field its errors don't set.)
  */
-export async function downloadMedia(raw: string) {
+export async function downloadMedia(accountId: string, raw: string) {
   const message = fixMediaUrl(JSON.parse(raw, BufferJSON.reviver) as WAMessage)
   try {
     return await downloadMediaMessage(message, "stream", {})
   } catch (error) {
-    const sock = getSocket()
+    const sock = getSocket(accountId)
     if (!sock) throw error
     const refreshed = fixMediaUrl(await sock.updateMediaMessage(message))
     return downloadMediaMessage(refreshed, "stream", {})
